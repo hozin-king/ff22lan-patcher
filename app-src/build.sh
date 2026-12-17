@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Build FF22LAN Patcher tanpa Gradle: javac -> d8 -> aapt2 -> zipalign -> apksigner.
+set -euo pipefail
+
+APP_SRC="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(dirname "$APP_SRC")"
+SDK="${ANDROID_SDK:-$HOME/workspace/tools/android-sdk}"
+BT="$SDK/build-tools/34.0.0"
+ANDROID_JAR="$SDK/platforms/android-34/android.jar"
+# d8 build-tools 34 NPE pada class hasil javac JDK 21; JDK 17 terbukti jalan.
+export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/jdk17}"
+export PATH="$JAVA_HOME/bin:$PATH"
+
+BUILD="$APP_SRC/build"
+OUT_APK="${1:-$ROOT/ff22lan-patcher.apk}"
+rm -rf "$BUILD"
+mkdir -p "$BUILD/classes" "$BUILD/dex"
+
+echo "== sinkron aset patch (dex + overlay server) =="
+# Sumber kebenaran di folder induk; bila tidak ada, pakai aset tertanam apa adanya.
+if [ -f "$ROOT/classes3-patched.dex" ]; then
+    cp "$ROOT/classes3-patched.dex" "$APP_SRC/assets/patch/classes3.dex"
+    echo "classes3.dex <- classes3-patched.dex"
+fi
+if [ -d "$ROOT/server-patch/src" ]; then
+    rm -rf "$APP_SRC/assets/patch/ff22patch"
+    mkdir -p "$APP_SRC/assets/patch/ff22patch"
+    cp -r "$ROOT/server-patch/src/." "$APP_SRC/assets/patch/ff22patch/"
+    python3 - "$APP_SRC/assets/patch/ff22patch" <<'PYEOF'
+import os, sys
+base = sys.argv[1]
+rels = []
+for root, dirs, files in os.walk(base):
+    for name in files:
+        rels.append(os.path.relpath(os.path.join(root, name), base))
+rels.sort()
+with open(os.path.join(base, "index.txt"), "w") as fh:
+    for rel in rels:
+        fh.write("%s=src/%s\n" % (rel, rel))
+print("overlay server: %d berkas + index.txt" % len(rels))
+PYEOF
+fi
+
+echo "== javac =="
+find "$APP_SRC/src" -name '*.java' > "$BUILD/sources.txt"
+javac -encoding UTF-8 -source 8 -target 8 -cp "$ANDROID_JAR" \
+    -d "$BUILD/classes" @"$BUILD/sources.txt"
+
+echo "== d8 =="
+jar cf "$BUILD/app.jar" -C "$BUILD/classes" .
+"$BT/d8" --release --min-api 26 --lib "$ANDROID_JAR" \
+    --output "$BUILD/dex" "$BUILD/app.jar"
+
+echo "== aapt2 link (manifest + assets) =="
+"$BT/aapt2" link \
+    -o "$BUILD/patcher-unsigned.apk" \
+    -I "$ANDROID_JAR" \
+    --manifest "$APP_SRC/AndroidManifest.xml" \
+    -A "$APP_SRC/assets" \
+    --min-sdk-version 26 \
+    --target-sdk-version 34 \
+    --version-code 1 \
+    --version-name 1.0
+
+echo "== masukkan classes.dex =="
+python3 - "$BUILD/patcher-unsigned.apk" "$BUILD/dex/classes.dex" <<'PY'
+import sys, zipfile
+apk, dex = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk, "a", zipfile.ZIP_STORED) as z:
+    z.write(dex, "classes.dex")
+PY
+
+echo "== zipalign =="
+"$BT/zipalign" -f -p 4 "$BUILD/patcher-unsigned.apk" "$BUILD/patcher-aligned.apk"
+
+echo "== apksigner (keystore tertanam yang sama) =="
+"$BT/apksigner" sign \
+    --ks "$APP_SRC/assets/patch/keystore.p12" \
+    --ks-key-alias ff22patch \
+    --ks-pass pass:ff22lan-patch \
+    --key-pass pass:ff22lan-patch \
+    --v1-signing-enabled false \
+    --v2-signing-enabled true \
+    --out "$OUT_APK" \
+    "$BUILD/patcher-aligned.apk"
+
+echo "== verifikasi =="
+"$BT/apksigner" verify --verbose "$OUT_APK"
+"$BT/zipalign" -c -p 4 "$OUT_APK" && echo "zipalign: OK"
+ls -lh "$OUT_APK"
+sha256sum "$OUT_APK"

@@ -1,0 +1,33 @@
+name: Build & Release Patcher
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install build-tools
+        run: sdkmanager "build-tools;34.0.0" "platforms;android-34"
+      - name: Build patcher APK
+        env:
+          ANDROID_SDK: ${{ env.ANDROID_SDK_ROOT }}
+        run: bash app-src/build.sh "$GITHUB_WORKSPACE/ff22lan-patcher.apk"
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: FF22LAN Patcher v1.0.${{ github.run_number }}
+          files: ff22lan-patcher.apk
+          generate_release_notes: true

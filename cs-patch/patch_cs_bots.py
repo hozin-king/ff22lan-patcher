@@ -1,0 +1,1199 @@
+#!/usr/bin/env python3
+"""FF22LAN Clash Squad 4v4 memakai AI BR, tanpa menyalakan flag BR global.
+
+Patch libmatchserver.so (Go arm64, simbol utuh) secara per-gerbang:
+
+* CS dikenali dari MATCH_CS_BOT + mode host 15 + flag
+  training/social/BR/LoneWolf mati.
+* setupMatch men-spawn brBot sampai total 8 peserta, lalu cave
+  membagi bot ke faction 1/2, me-rekey ent, menaruh bot di spawn
+  arena timnya, dan memberi senjata/armor/gloo.
+* stepBRBots + relayBRBots hanya dibuka selama phase fight CS (4);
+  brPhase dipaksa 2 hanya lokal di step/relay/equip.
+* join/equip/PRI bot dibuka untuk admitFirst/admitLater/takeover.
+* roam/zone goal CS diarahkan ke tengah arena agar kedua tim kontak.
+* fallback bot statis lama ditekan bila bot CS aktif.
+* postBannerEdge me-reset HP/status/posisi/state bot ke arena baru
+  dan menyiarkan NotifyRevive + PRI + equip.
+* manusia yang join terlambat menggantikan satu bot faction yang sama.
+
+Dua varian input diterima:
+  1. binary asli          -> hasil CS-only
+  2. binary patch training persis (patch_training_br_bot.py)
+                          -> hasil training+CS; situs gerbang bersama
+                             dialihkan ke cave CS yang mendelegasikan
+                             perilaku training ke cave training lama.
+
+Cave CS di padding nol VA 0x592600 (file offset 0x582600), sesudah
+cave training VA 0x590600. LOAD R E diperluas ke filesz/memsz
+0x584600. Input tidak diubah. Idempotent untuk hasil persis.
+Binary sebagian terpatch / tidak cocok ditolak.
+
+Env runtime: MATCH_CS_BOT=1 wajib. MATCH_BOT tidak wajib untuk CS
+(target spawn CS dipaksa lokal), tetapi tetap dipakai BR seperti biasa.
+MATCH_BR_BOT_DIFFICULTY=-1 membuat bot CS diam (step dimatikan,
+relay tetap jalan); 0/1/2 mengikuti kesulitan AI BR.
+
+Pemakaian: patch_cs_bots.py <input.so> <output.so>
+"""
+import hashlib
+import struct
+import sys
+
+CAVE_VA = 0x592600
+CAVE_OFF = 0x582600
+CAVE_SIZE = 0x2000
+TRAIN_CAVE_OFF = 0x580600
+TRAIN_CAVE_SIZE = 0x2000
+TRAIN_CAVE_SHA256 = (
+    'c44c00eb23ef2d675c24e3d52bfc21c6b7d514cd44a68309b53227ad45ed4101')
+ZERO_SHA256 = (
+    '9f1dcbc35c350d6027f98be0f5c8b43b42ca52b7604459c0c42be3aa88913d47')
+PHDR3_OFF = 0xe8
+OLD_FILESZ = 0x580580
+TRAIN_FILESZ = 0x582600
+NEW_FILESZ = 0x584600
+
+F = dict(
+    spawnBRBots=0x4eb890, retireOneBRBot=0x4ecbe0,
+    sendBRBotEquipsTo=0x4ec7f0, faceToward=0x52c250,
+    yawByte=0x5287d0, notifyRevive=0x4d1b60, playerDead=0x4cb3c0,
+    sendVarAll=0x51dc90, priPayload=0x5024f0,
+    postBannerEdge=0x520f30,
+    mapassign_fast32=0x1a840, mapdelete_fast32=0x1ac50,
+    gcWriteBarrier2=0x9b690,
+)
+CFG_TARGET = 0x1195fa8        # target bot BR (int64)
+CFG_DIFFICULTY = 0x1195fb0    # brBotDifficulty (int64)
+CFG_CS_BOT = 0x1195fb8        # csBot (byte)
+WB_ENABLED = 0x11bec0         # runtime.writeBarrier.enabled (uint32)
+TYPE_LIFE = 0xc355c8          # map[uint32]uint8
+TYPE_HP = 0xc358f8            # map[uint32]uint16
+
+# Label cave training (patch_training_br_bot.py) untuk delegasi.
+TRAIN_LABEL = dict(
+    gate_spawn=0x590610, gate_run=0x590620, gate_relay=0x590630,
+    gate_admit_first=0x590640, gate_admit_later=0x590650,
+    gate_takeover=0x590660, gate_joins=0x590670,
+    gate_equips=0x590680, gate_step=0x590690,
+    phase_step=0x5906b8, phase_relay=0x5906d0,
+    phase_admit_first=0x5906e8, phase_admit_later=0x590700,
+    phase_takeover=0x590718, spawn_cap=0x590730,
+    nav_roam=0x590840, nav_zone_goal=0x5908b0,
+)
+
+# Situs patch training: VA -> (byte asli hex, kata hasil training).
+# Situs bersama akan dialihkan lagi ke cave CS; situs lain harus tetap.
+TRAIN_SITES = {
+    0x4eb8b0: ('01845039', 0x14029358), 0x4eb8d4: ('3ff000f1', 0x14029397),
+    0x4eb8f4: ('028c5039', 0x14029396), 0x4ec600: ('02845039', 0x1402901c),
+    0x4ec810: ('03845039', 0x14028f9c), 0x4efd24: ('238041fd', 0x140282ff),
+    0x4f0180: ('900b40f9', 0x140281b0), 0x4f04e0: ('900b40f9', 0x140280f4),
+    0x4f4b5c: ('06845039', 0x14026ecd), 0x4f4cac: ('06a45039', 0x14026e83),
+    0x4f9d74: ('06845039', 0x14025a2f), 0x4f9e98: ('87a45039', 0x14025a0e),
+    0x4fc610: ('900b40f9', 0x14025072), 0x4fc690: ('900b40f9', 0x14025058),
+    0x4fc710: ('900b40f9', 0x14025020), 0x4fceb0: ('900b40f9', 0x14024e2c),
+    0x4fd300: ('900b40f9', 0x14024d1e), 0x4fd520: ('900b40f9', 0x14024ca2),
+    0x4fd960: ('900b40f9', 0x14024baa), 0x4fde60: ('900b40f9', 0x14024a73),
+    0x4fefb0: ('900b40f9', 0x14024604), 0x500d00: ('e3031faa', 0x92800003),
+    0x51b204: ('02845039', 0x1401d50f), 0x51b220: ('02a45039', 0x1401d532),
+    0x51c100: ('02845039', 0x1401d140), 0x51c1ec: ('a93dff97', 0x9401d1d9),
+    0x51cb8c: ('02845039', 0x1401ceb1), 0x51cba8: ('02a45039', 0x1401ced6),
+    0x51d74c: ('01845039', 0x1401cbb5), 0x522494: ('02845039', 0x1401b873),
+    0x5224b0: ('02a45039', 0x1401b89a), 0x52d018: ('a60300b4', 0xb4000106),
+    0x52d01c: ('870300b4', 0xb40000e7), 0x52d498: ('e7fbffb4', 0xb431b0c7),
+}
+SHARED_SITES = {
+    0x4eb8b0, 0x4eb8d4, 0x4ec600, 0x4ec810, 0x4f0180, 0x4f04e0,
+    0x4f4b5c, 0x4f4cac, 0x4f9d74, 0x4f9e98, 0x51b204, 0x51b220,
+    0x51cb8c, 0x51cba8, 0x51d74c, 0x522494, 0x5224b0,
+}
+
+
+class Asm:
+    """Assembler AArch64 minimal dengan label + fixup."""
+
+    def __init__(self, base):
+        self.base = base
+        self.words = []
+        self.labels = {}
+
+    @property
+    def pc(self):
+        return self.base + 4 * len(self.words)
+
+    def label(self, name):
+        assert name not in self.labels, name
+        self.labels[name] = self.pc
+
+    def emit(self, w):
+        self.words.append(w & 0xFFFFFFFF)
+
+    def fix(self, kind, target, extra=0):
+        self.words.append((kind, target, extra, self.pc))
+
+    def ret(self): self.emit(0xD65F03C0)
+    def nop(self): self.emit(0xD503201F)
+    def ldrb(self, rt, rn, off): self.emit(0x39400000 | (off << 10) | (rn << 5) | rt)
+    def strb(self, rt, rn, off): self.emit(0x39000000 | (off << 10) | (rn << 5) | rt)
+    def ldrh(self, rt, rn, off): self.emit(0x79400000 | ((off // 2) << 10) | (rn << 5) | rt)
+    def strh(self, rt, rn, off): self.emit(0x79000000 | ((off // 2) << 10) | (rn << 5) | rt)
+    def ldrw(self, rt, rn, off): self.emit(0xB9400000 | ((off // 4) << 10) | (rn << 5) | rt)
+    def strw(self, rt, rn, off): self.emit(0xB9000000 | ((off // 4) << 10) | (rn << 5) | rt)
+    def ldrx(self, rt, rn, off): self.emit(0xF9400000 | ((off // 8) << 10) | (rn << 5) | rt)
+    def strx(self, rt, rn, off): self.emit(0xF9000000 | ((off // 8) << 10) | (rn << 5) | rt)
+    def ldrd(self, rt, rn, off): self.emit(0xFD400000 | ((off // 8) << 10) | (rn << 5) | rt)
+    def strd(self, rt, rn, off): self.emit(0xFD000000 | ((off // 8) << 10) | (rn << 5) | rt)
+    def stp(self, r1, r2, rn, off):
+        self.emit(0xA9000000 | ((off // 8) << 15) | (r2 << 10) | (rn << 5) | r1)
+    def ldp(self, r1, r2, rn, off):
+        self.emit(0xA9400000 | ((off // 8) << 15) | (r2 << 10) | (rn << 5) | r1)
+    def addi(self, rd, rn, imm): self.emit(0x91000000 | (imm << 10) | (rn << 5) | rd)
+    def subi(self, rd, rn, imm): self.emit(0xD1000000 | (imm << 10) | (rn << 5) | rd)
+    def addiw(self, rd, rn, imm): self.emit(0x11000000 | (imm << 10) | (rn << 5) | rd)
+    def movw(self, rd, imm): self.emit(0x52800000 | (imm << 5) | rd)
+    def movx(self, rd, imm): self.emit(0xD2800000 | (imm << 5) | rd)
+    def movk(self, rd, imm, shift):
+        self.emit(0xF2800000 | ((shift // 16) << 21) | (imm << 5) | rd)
+    def movr(self, rd, rn): self.emit(0xAA0003E0 | (rn << 16) | rd)
+    def movrw(self, rd, rn): self.emit(0x2A0003E0 | (rn << 16) | rd)
+    def orrw(self, rd, rn, rm): self.emit(0x2A000000 | (rm << 16) | (rn << 5) | rd)
+    def orrreg(self, rd, rn, rm): self.emit(0xAA000000 | (rm << 16) | (rn << 5) | rd)
+    def addreg(self, rd, rn, rm): self.emit(0x8B000000 | (rm << 16) | (rn << 5) | rd)
+    def subreg(self, rd, rn, rm): self.emit(0xCB000000 | (rm << 16) | (rn << 5) | rd)
+    def cmpi(self, rn, imm): self.emit(0xF100001F | (imm << 10) | (rn << 5))
+    def cmpiw(self, rn, imm): self.emit(0x7100001F | (imm << 10) | (rn << 5))
+    def cmpr(self, rn, rm): self.emit(0xEB00001F | (rm << 16) | (rn << 5))
+    def cmprw(self, rn, rm): self.emit(0x6B00001F | (rm << 16) | (rn << 5))
+    def mulx(self, rd, rn, rm): self.emit(0x9B007C00 | (rm << 16) | (rn << 5) | rd)
+    def addshift(self, rd, rn, rm, sh):
+        self.emit(0x8B000000 | (rm << 16) | (sh << 10) | (rn << 5) | rd)
+    def ubfx(self, rd, rn, lsb, width):
+        # ubfx x: immr = (-lsb) mod 64, imms = width-1
+        self.emit(0xD3400000 | (((-lsb) % 64) << 16) | ((width - 1) << 10)
+                  | (rn << 5) | rd)
+    def fmovd(self, rd, rn): self.emit(0x1E604000 | (rn << 5) | rd)
+    def fadd(self, rd, rn, rm): self.emit(0x1E602800 | (rm << 16) | (rn << 5) | rd)
+    def fsub(self, rd, rn, rm): self.emit(0x1E603800 | (rm << 16) | (rn << 5) | rd)
+    def fmul(self, rd, rn, rm): self.emit(0x1E600800 | (rm << 16) | (rn << 5) | rd)
+    def fneg(self, rd, rn): self.emit(0x1E614000 | (rn << 5) | rd)
+    def scvtf(self, rd, rn): self.emit(0x9E620000 | (rn << 5) | rd)
+    def adrp(self, rd, addr):
+        imm = ((addr & ~0xFFF) - (self.pc & ~0xFFF)) >> 12
+        self.emit(0x90000000 | ((imm & 3) << 29) | (((imm >> 2) & 0x7FFFF) << 5) | rd)
+
+    def b(self, t): self.fix('b', t)
+    def bl(self, t): self.fix('bl', t)
+    def bcond(self, cond, t): self.fix('bcond', t, cond)
+    def tbz(self, rt, bit, t): self.fix('tbz', t, (rt, bit))
+    def tbnz(self, rt, bit, t): self.fix('tbnz', t, (rt, bit))
+    def cbz(self, rt, t): self.fix('cbz', t, rt)
+    def cbnz(self, rt, t): self.fix('cbnz', t, rt)
+    def ldrdlit(self, rt, t): self.fix('ldrdlit', t, rt)
+
+    def frame(self, size):
+        self.subi(31, 31, size)
+        self.stp(29, 30, 31, size - 16)
+        self.addi(29, 31, size - 16)
+
+    def unframe(self, size):
+        self.ldp(29, 30, 31, size - 16)
+        self.addi(31, 31, size)
+
+    def resolve(self):
+        out = bytearray()
+        for w in self.words:
+            if isinstance(w, tuple) and w[0] == 'skip':
+                continue
+            if isinstance(w, tuple) and w[0] == 'data':
+                out += w[1]
+                continue
+            if isinstance(w, int):
+                out += struct.pack('<I', w & 0xFFFFFFFF)
+                continue
+            kind, target, extra, pc = w
+            addr = self.labels[target] if isinstance(target, str) else target
+            off = addr - pc
+            if kind in ('b', 'bl'):
+                assert off % 4 == 0 and -(1 << 27) <= off < (1 << 27), (kind, hex(pc))
+                base = 0x14000000 if kind == 'b' else 0x94000000
+                word = base | ((off >> 2) & 0x3FFFFFF)
+            elif kind == 'bcond':
+                assert off % 4 == 0 and -(1 << 20) <= off < (1 << 20)
+                word = 0x54000000 | (((off >> 2) & 0x7FFFF) << 5) | extra
+            elif kind in ('tbz', 'tbnz'):
+                rt, bit = extra
+                assert bit < 32 and off % 4 == 0 and -(1 << 15) <= off < (1 << 15)
+                base = 0x36000000 if kind == 'tbz' else 0x37000000
+                word = base | (bit << 19) | (((off >> 2) & 0x3FFF) << 5) | rt
+            elif kind in ('cbz', 'cbnz'):
+                assert off % 4 == 0 and -(1 << 20) <= off < (1 << 20)
+                base = 0xB4000000 if kind == 'cbz' else 0xB5000000
+                word = base | (((off >> 2) & 0x7FFFF) << 5) | extra
+            elif kind == 'ldrdlit':
+                assert off % 4 == 0 and -(1 << 20) <= off < (1 << 20)
+                word = 0x5C000000 | (((off >> 2) & 0x7FFFF) << 5) | extra
+            else:
+                raise AssertionError(kind)
+            out += struct.pack('<I', word)
+        return bytes(out)
+
+
+# Kondisi bcond
+EQ, NE, HS, LO, MI, PL, HI, LS, GE, LT, GT, LE = \
+    0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13
+
+
+def build_cave(has_training):
+    a = Asm(CAVE_VA)
+    SP = 31
+    counter = [0]
+
+    def uniq(tag):
+        counter[0] += 1
+        return '%s_%d' % (tag, counter[0])
+
+    def is_cs(mreg, tag):
+        """w16 = 1 bila match CS aktif; hanya mengotori x16/x17."""
+        done = tag + '_done'
+        a.movw(16, 0)
+        a.adrp(17, CFG_CS_BOT)
+        a.ldrb(17, 17, CFG_CS_BOT & 0xFFF)
+        a.tbz(17, 0, done)
+        for off in (0x410, 0x420, 0x421, 0x422):
+            a.ldrb(17, mreg, off)
+            a.tbnz(17, 0, done)
+        a.ldrx(17, mreg, 0)               # host session
+        a.cbz(17, done)
+        a.ldrw(17, 17, 0xf4)              # host game_mode
+        a.cmpiw(17, 15)
+        a.bcond(NE, done)
+        a.movw(16, 1)
+        a.label(done)
+
+    def delegate_or_original(train_name, orig_fn):
+        if has_training:
+            a.b(TRAIN_LABEL[train_name])
+        else:
+            orig_fn()
+
+    # ---------- gerbang OR: hasil 1 untuk CS, selain itu asli/training --
+    def gate(name, reg, back, train_name):
+        a.label(name)
+        is_cs(0, uniq(name))
+        a.tbnz(16, 0, name + '_yes')
+        def orig():
+            a.ldrb(reg, 0, 0x421)
+            a.b(back)
+        delegate_or_original(train_name, orig)
+        a.label(name + '_yes')
+        a.movw(reg, 1)
+        a.b(back)
+
+    gate('gate_spawn', 1, 0x4eb8b4, 'gate_spawn')
+    gate('gate_relay', 6, 0x4f9d78, 'gate_relay')
+    gate('gate_admit_first', 2, 0x51b208, 'gate_admit_first')
+    gate('gate_admit_later', 2, 0x51cb90, 'gate_admit_later')
+    gate('gate_takeover', 2, 0x522498, 'gate_takeover')
+    gate('gate_joins', 2, 0x4ec604, 'gate_joins')
+    gate('gate_equips', 3, 0x4ec814, 'gate_equips')
+
+    # ---------- step gate: CS + difficulty>=0 ----------
+    a.label('gate_step')
+    is_cs(0, uniq('gate_step'))
+    a.tbz(16, 0, 'gate_step_other')
+    a.adrp(17, CFG_DIFFICULTY)
+    a.ldrx(17, 17, CFG_DIFFICULTY & 0xFFF)
+    a.cmpi(17, 0)
+    a.bcond(GE, 'gate_step_yes')
+    a.movrw(6, 31)
+    a.b(0x4f4b60)
+    a.label('gate_step_yes')
+    a.movw(6, 1)
+    a.b(0x4f4b60)
+    a.label('gate_step_other')
+    def step_orig():
+        a.ldrb(6, 0, 0x421)
+        a.b(0x4f4b60)
+    delegate_or_original('gate_step', step_orig)
+
+    # ---------- run gate: CS hanya phase fight (4) ----------
+    a.label('gate_run')
+    is_cs(0, uniq('gate_run'))
+    a.tbz(16, 0, 'gate_run_other')
+    a.ldrx(17, 0, 0x30)                   # phase
+    a.cmpi(17, 4)
+    a.bcond(EQ, 'gate_run_yes')
+    a.movrw(1, 31)
+    a.b(0x51d750)
+    a.label('gate_run_yes')
+    a.movw(1, 1)
+    a.b(0x51d750)
+    a.label('gate_run_other')
+    def run_orig():
+        a.ldrb(1, 0, 0x421)
+        a.b(0x51d750)
+    delegate_or_original('gate_run', run_orig)
+
+    # ---------- paksa brPhase=2 lokal khusus CS ----------
+    def phase_force(name, reg, base, back, train_name):
+        a.label(name)
+        is_cs(base, uniq(name))
+        a.tbnz(16, 0, name + '_yes')
+        def orig():
+            a.ldrb(reg, base, 0x429)
+            a.b(back)
+        delegate_or_original(train_name, orig)
+        a.label(name + '_yes')
+        a.movw(reg, 2)
+        a.b(back)
+
+    phase_force('phase_step', 6, 0, 0x4f4cb0, 'phase_step')
+    phase_force('phase_relay', 7, 4, 0x4f9e9c, 'phase_relay')
+    phase_force('phase_admit_first', 2, 0, 0x51b224, 'phase_admit_first')
+    phase_force('phase_admit_later', 2, 0, 0x51cbac, 'phase_admit_later')
+    phase_force('phase_takeover', 2, 0, 0x5224b4, 'phase_takeover')
+
+    # ---------- target spawn CS dipaksa 42 (cap di bawah memotong ke 8) --
+    a.label('spawn_target')               # ganti adrp x27 di 0x4eb8b8
+    is_cs(0, uniq('spawn_target'))
+    a.tbnz(16, 0, 'spawn_target_cs')
+    a.adrp(27, CFG_TARGET)
+    a.ldrx(1, 27, CFG_TARGET & 0xFFF)
+    a.b(0x4eb8c0)
+    a.label('spawn_target_cs')
+    a.movx(1, 42)
+    a.b(0x4eb8c0)
+
+    # ---------- cap total peserta CS = 8 ----------
+    a.label('spawn_cap')                  # ganti cmp x1,#60 di 0x4eb8d4
+    is_cs(0, uniq('spawn_cap'))
+    a.tbnz(16, 0, 'spawn_cap_cs')
+    def cap_orig():
+        a.cmpi(1, 60)
+        a.b(0x4eb8d8)                     # mov x3,#60; csel
+    delegate_or_original('spawn_cap', cap_orig)
+    a.label('spawn_cap_cs')
+    a.movx(1, 8)
+    a.movx(3, 8)
+    a.cmpr(1, 3)
+    a.b(0x4eb8dc)                         # csel x1,x3,x1,gt -> 8
+
+    # ---------- roam/zone goal CS: tengah arena + sebaran kecil ----------
+    def nav_goal(name, entry, train_name):
+        a.label(name)
+        is_cs(0, uniq(name))
+        a.tbnz(16, 0, name + '_cs')
+        def orig():
+            a.emit(0xF9400B90)            # ldr x16,[x28,#0x10] asli
+            a.b(entry + 4)
+        delegate_or_original(train_name, orig)
+        a.label(name + '_cs')
+        # d0..d2 = (spawnA + spawnB) / 2
+        for i, (oa, ob) in enumerate(((0x148, 0x160), (0x150, 0x168),
+                                      (0x158, 0x170))):
+            a.ldrd(i, 0, oa)
+            a.ldrd(3, 0, ob)
+            a.fadd(i, i, 3)
+            a.ldrdlit(3, 'const_half')
+            a.fmul(i, i, 3)
+        # sebaran per indeks bot: x += idx*1.2-3.6, z -= sama
+        a.ldrx(17, 1, 0x10)               # bot index
+        a.scvtf(3, 17)
+        a.ldrdlit(4, 'const_spread')
+        a.fmul(3, 3, 4)
+        a.ldrdlit(4, 'const_spread_mid')
+        a.fsub(3, 3, 4)
+        a.fadd(0, 0, 3)
+        a.fsub(2, 2, 3)
+        a.ret()
+
+    nav_goal('nav_roam', 0x4f0180, 'nav_roam')
+    nav_goal('nav_zone_goal', 0x4f04e0, 'nav_zone_goal')
+
+    # ---------- bindPRIs admitFirst: CS ikut bind ----------
+    a.label('gate_bind')                  # ganti ldrb w3,[x2,#0x421]
+    is_cs(2, uniq('gate_bind'))
+    a.tbnz(16, 0, 'gate_bind_yes')
+    a.ldrb(3, 2, 0x421)
+    a.b(0x51b640)
+    a.label('gate_bind_yes')
+    a.movw(3, 1)
+    a.b(0x51b640)
+
+    # ---------- tekan fallback statis bila bot CS aktif ----------
+    a.label('fallback_entry')             # ganti instruksi pertama
+    is_cs(0, uniq('fallback'))
+    a.tbz(16, 0, 'fallback_orig')
+    a.ldrx(17, 0, 0x580)                  # brBots len
+    a.cbz(17, 'fallback_orig')
+    a.ret()
+    a.label('fallback_orig')
+    a.emit(0xF9400B90)
+    a.b(0x51fd54)
+
+    # ---------- gerbang retire admitLater ----------
+    a.label('retire_gate')                # ganti ldrb w1,[x0,#0x421]
+    is_cs(0, uniq('retire_gate'))
+    a.tbnz(16, 0, 'retire_gate_yes')
+    a.ldrb(1, 0, 0x421)
+    a.b(0x51c5d4)
+    a.label('retire_gate_yes')
+    a.movw(1, 1)
+    a.b(0x51c5d4)
+
+    a.label('retire_phase')               # ganti ldrb w1,[x0,#0x429]
+    is_cs(0, uniq('retire_phase'))
+    a.tbnz(16, 0, 'retire_phase_yes')
+    a.ldrb(1, 0, 0x429)
+    a.b(0x51c5dc)
+    a.label('retire_phase_yes')
+    a.movrw(1, 31)
+    a.b(0x51c5dc)
+
+    a.label('retire_cmp')                 # ganti cmp x1,x2 di 0x51c5fc
+    is_cs(0, uniq('retire_cmp'))
+    a.tbz(16, 0, 'retire_cmp_orig')
+    a.movx(1, 8)
+    a.label('retire_cmp_orig')
+    a.cmpr(1, 2)
+    a.b(0x51c600)
+
+    # ================= helper =================
+    # set_hp_life(x0=m, w1=ent): life[ent]=0, hp[ent]=maxHP
+    a.label('set_hp_life')
+    a.frame(0x40)
+    a.strx(0, SP, 0x28)
+    a.strw(1, SP, 0x24)
+    a.adrp(0, TYPE_LIFE)
+    a.addi(0, 0, TYPE_LIFE & 0xFFF)
+    a.ldrx(3, SP, 0x28)
+    a.ldrx(1, 3, 0x3d0)
+    a.ldrw(2, SP, 0x24)
+    a.bl(F['mapassign_fast32'])
+    a.strb(31, 0, 0)
+    a.adrp(0, TYPE_HP)
+    a.addi(0, 0, TYPE_HP & 0xFFF)
+    a.ldrx(3, SP, 0x28)
+    a.ldrx(1, 3, 0x298)
+    a.ldrw(2, SP, 0x24)
+    a.bl(F['mapassign_fast32'])
+    a.ldrx(3, SP, 0x28)
+    a.ldrh(16, 3, 0xc8)
+    a.strh(16, 0, 0)
+    a.unframe(0x40)
+    a.ret()
+
+    # delete_hp_life(x0=m, w1=ent)
+    a.label('delete_hp_life')
+    a.frame(0x40)
+    a.strx(0, SP, 0x28)
+    a.strw(1, SP, 0x24)
+    a.adrp(0, TYPE_HP)
+    a.addi(0, 0, TYPE_HP & 0xFFF)
+    a.ldrx(3, SP, 0x28)
+    a.ldrx(1, 3, 0x298)
+    a.ldrw(2, SP, 0x24)
+    a.bl(F['mapdelete_fast32'])
+    a.adrp(0, TYPE_LIFE)
+    a.addi(0, 0, TYPE_LIFE & 0xFFF)
+    a.ldrx(3, SP, 0x28)
+    a.ldrx(1, 3, 0x3d0)
+    a.ldrw(2, SP, 0x24)
+    a.bl(F['mapdelete_fast32'])
+    a.unframe(0x40)
+    a.ret()
+
+    # equip_bot(x0=m, x1=bot): senjata/armor/gloo manual, tanpa broadcast
+    # (equipBRBotWeapon menyiarkan ke session; di setup client belum join).
+    a.label('equip_bot')
+    a.movx(16, 301)
+    a.strw(16, 1, 0x2a8)                  # vestData tier1
+    a.movx(16, 201)
+    a.strw(16, 1, 0x2b0)                  # helmetData tier1
+    a.movx(16, 3)
+    a.strx(16, 1, 0x298)                  # syarat loot-skip AI
+    a.strx(16, 1, 0x2a0)                  # glooLeft
+    a.ldrw(16, 1, 0x2b8)                  # counter UID
+    a.addiw(16, 16, 1)
+    a.strw(16, 1, 0x278)                  # primaryUID
+    a.addiw(17, 16, 1)
+    a.strw(17, 1, 0x284)                  # closeUID
+    a.strw(17, 1, 0x2b8)
+    a.movw(16, 2)
+    a.strw(16, 1, 0x274)                  # primaryData
+    a.strw(16, 1, 0x28c)                  # heldWeapon
+    a.movw(16, 3)
+    a.strw(16, 1, 0x280)                  # closeData
+    a.strw(31, 1, 0x27c)                  # primarySkin
+    a.strw(31, 1, 0x288)                  # closeSkin
+    a.strw(31, 1, 0x294)                  # heldSkin
+    a.ldrw(16, 1, 0x278)
+    a.strw(16, 1, 0x290)                  # heldUID
+    a.ret()
+
+    # place_bot(x0=m, x1=bot, x2=ordinal tim): posisi formasi di spawn
+    # arena tim bot, hadap spawn lawan, state gerak/target direset.
+    # frame 0xc0: a8=m a0=bot 98=ord 90=faction
+    #             78/80/88=base 60/68/70=target 48/50/58=face
+    a.label('place_bot')
+    a.frame(0xc0)
+    a.strx(0, SP, 0xa8)
+    a.strx(1, SP, 0xa0)
+    a.strx(2, SP, 0x98)
+    a.ldrb(16, 1, 5)
+    a.strx(16, SP, 0x90)
+    a.cmpiw(16, 1)
+    a.bcond(EQ, 'place_f1')
+    # faction 2: base spawnA (+0x148), target spawnB (+0x160)
+    a.ldrd(0, 0, 0x148); a.ldrd(1, 0, 0x150); a.ldrd(2, 0, 0x158)
+    a.ldrd(3, 0, 0x160); a.ldrd(4, 0, 0x168); a.ldrd(5, 0, 0x170)
+    a.b('place_have')
+    a.label('place_f1')
+    # faction 1: base spawnB, target spawnA (sesuai csArena.spawnFor)
+    a.ldrd(0, 0, 0x160); a.ldrd(1, 0, 0x168); a.ldrd(2, 0, 0x170)
+    a.ldrd(3, 0, 0x148); a.ldrd(4, 0, 0x150); a.ldrd(5, 0, 0x158)
+    a.label('place_have')
+    a.strd(0, SP, 0x78); a.strd(1, SP, 0x80); a.strd(2, SP, 0x88)
+    a.strd(3, SP, 0x60); a.strd(4, SP, 0x68); a.strd(5, SP, 0x70)
+    a.bl(F['faceToward'])                 # d0..d2 = arah hadap
+    a.strd(0, SP, 0x48); a.strd(1, SP, 0x50); a.strd(2, SP, 0x58)
+    # lateral = ordinal*1.8 - 2.7 ; maju = 0.8 untuk ordinal 1/2
+    a.ldrx(16, SP, 0x98)
+    a.scvtf(6, 16)
+    a.ldrdlit(7, 'const_lat_step')
+    a.fmul(6, 6, 7)
+    a.ldrdlit(7, 'const_lat_mid')
+    a.fsub(6, 6, 7)                       # d6 = lateral
+    a.ldrdlit(7, 'const_zero')
+    a.cmpi(16, 1)
+    a.bcond(EQ, 'place_fwd')
+    a.cmpi(16, 2)
+    a.bcond(NE, 'place_pos')
+    a.label('place_fwd')
+    a.ldrdlit(7, 'const_fwd')
+    a.label('place_pos')                  # d7 = maju
+    # pos.x = base.x - face.z*lateral + face.x*maju
+    a.ldrd(0, SP, 0x78)
+    a.ldrd(3, SP, 0x58)
+    a.fmul(3, 3, 6)
+    a.fsub(0, 0, 3)
+    a.ldrd(3, SP, 0x48)
+    a.fmul(3, 3, 7)
+    a.fadd(0, 0, 3)
+    a.ldrd(1, SP, 0x80)                   # pos.y = base.y
+    # pos.z = base.z + face.x*lateral + face.z*maju
+    a.ldrd(2, SP, 0x88)
+    a.ldrd(3, SP, 0x48)
+    a.fmul(3, 3, 6)
+    a.fadd(2, 2, 3)
+    a.ldrd(3, SP, 0x58)
+    a.fmul(3, 3, 7)
+    a.fadd(2, 2, 3)
+    a.ldrx(3, SP, 0xa0)                   # bot
+    a.strd(0, 3, 0x130); a.strd(1, 3, 0x138); a.strd(2, 3, 0x140)
+    a.strd(0, 3, 0xf8); a.strd(1, 3, 0x100); a.strd(2, 3, 0x108)
+    a.strd(0, 3, 0x300); a.strd(1, 3, 0x308); a.strd(2, 3, 0x310)
+    a.ldrd(0, SP, 0x48); a.ldrd(1, SP, 0x50); a.ldrd(2, SP, 0x58)
+    for off in (0x160, 0x190, 0x110):     # face, aimDir, pl.SpawnFace
+        a.strd(0, 3, off); a.strd(1, 3, off + 8); a.strd(2, 3, off + 16)
+    for off in (0x148, 0x150, 0x158,      # vel
+                0x178, 0x180, 0x188):     # moveDir
+        a.strx(31, 3, off)
+    for off in (0x1a8, 0x1a9, 0x1aa, 0x1ab, 0x450, 0x4e8, 0x520):
+        a.strb(31, 3, off)
+    a.strw(31, 3, 0x418)                  # targetEnt
+    a.strw(31, 3, 0x474)                  # lastTargetEnt
+    a.strx(31, 3, 0x2e0)                 # state
+    a.strx(31, 3, 0x320)                  # navPath len
+    a.strx(31, 3, 0x330)                  # pathStep
+    a.strh(31, 3, 0x630)                  # weapon state
+    a.movx(16, 30)
+    a.strx(16, 3, 0x490)                  # mag
+    a.ldrx(0, SP, 0xa8)
+    a.ldrh(16, 0, 0xc8)
+    a.strh(16, 3, 0x470)                  # lastHP
+    # roam goal awal = tengah arena
+    for i, (oa, ob) in enumerate(((0x148, 0x160), (0x150, 0x168),
+                                  (0x158, 0x170))):
+        a.ldrd(i, 0, oa)
+        a.ldrd(4, 0, ob)
+        a.fadd(i, i, 4)
+        a.ldrdlit(4, 'const_half')
+        a.fmul(i, i, 4)
+        a.strd(i, 3, 0x2e8 + 8 * i)
+    a.unframe(0xc0)
+    a.ret()
+
+    # broadcast_revive(x0=m, x1=bot)
+    a.label('broadcast_revive')
+    a.frame(0x60)
+    a.strx(0, SP, 0x48)
+    a.strx(1, SP, 0x40)
+    a.ldrd(0, 1, 0x160); a.ldrd(1, 1, 0x168); a.ldrd(2, 1, 0x170)
+    a.bl(F['yawByte'])
+    a.movrw(1, 0)
+    a.ldrx(3, SP, 0x40)
+    a.ldrd(0, 3, 0x130); a.ldrd(1, 3, 0x138); a.ldrd(2, 3, 0x140)
+    a.ldrw(0, 3, 0)                       # ent (sesudah pos dimuat)
+    # w1 yaw tertimpa d1? tidak: yaw di w1, d1 register FP terpisah,
+    # tetapi argumen NotifyRevive: w0 ent, w1 yaw, d0..d2 pos.
+    a.bl(F['notifyRevive'])
+    a.strx(0, SP, 0x30); a.strx(1, SP, 0x38); a.strx(2, SP, 0x28)
+    a.ldrx(0, SP, 0x48)
+    a.movw(1, 0x184)
+    a.ldrx(2, SP, 0x30); a.ldrx(3, SP, 0x38); a.ldrx(4, SP, 0x28)
+    a.movx(5, 1)
+    a.bl(F['sendVarAll'])
+    a.unframe(0x60)
+    a.ret()
+
+    # broadcast_pri(x0=m)
+    a.label('broadcast_pri')
+    a.frame(0x40)
+    a.strx(0, SP, 0x28)
+    a.bl(F['priPayload'])
+    a.movr(4, 2); a.movr(3, 1); a.movr(2, 0)
+    a.ldrx(0, SP, 0x28)
+    a.movw(1, 0x384)
+    a.movx(5, 1)
+    a.bl(F['sendVarAll'])
+    a.unframe(0x40)
+    a.ret()
+
+    # send_equips_all(x0=m): equip semua bot ke tiap session
+    a.label('send_equips_all')
+    a.frame(0x50)
+    a.strx(0, SP, 0x38)
+    a.strx(31, SP, 0x30)                  # i
+    a.label('equips_loop')
+    a.ldrx(0, SP, 0x38)
+    a.ldrx(1, SP, 0x30)
+    a.ldrx(2, 0, 0x10)                    # sessions len
+    a.cmpr(1, 2)
+    a.bcond(GE, 'equips_done')
+    a.ldrx(2, 0, 0x8)                     # sessions ptr
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(1, 2, 0)
+    a.bl(F['sendBRBotEquipsTo'])
+    a.ldrx(1, SP, 0x30)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x30)
+    a.b('equips_loop')
+    a.label('equips_done')
+    a.unframe(0x50)
+    a.ret()
+
+    # count_humans(x0=m) -> x0=h1, x1=h2 (tanpa call, frame sendiri)
+    a.label('count_humans')
+    a.ldrx(2, 0, 0x8)
+    a.ldrx(3, 0, 0x10)
+    a.movr(0, 31)
+    a.movr(1, 31)
+    a.movr(4, 31)
+    a.label('count_loop')
+    a.cmpr(4, 3)
+    a.bcond(GE, 'count_done')
+    a.addshift(5, 2, 4, 3)
+    a.ldrx(5, 5, 0)
+    a.cbz(5, 'count_next')
+    a.ldrb(6, 5, 0x191)
+    a.cmpiw(6, 1)
+    a.bcond(EQ, 'count_f1')
+    a.cmpiw(6, 2)
+    a.bcond(NE, 'count_next')
+    a.addi(1, 1, 1)
+    a.b('count_next')
+    a.label('count_f1')
+    a.addi(0, 0, 1)
+    a.label('count_next')
+    a.addi(4, 4, 1)
+    a.b('count_loop')
+    a.label('count_done')
+    a.ret()
+
+    # ================= setupMatch: spawn + fixup =================
+    # Mengganti mov x2,#1 di 0x51c268; x0=m. Kembali ke 0x51c270
+    # dengan ronde=1 sudah ditulis dan x0=m.
+    # frame 0xa0: 88=m 80=i 78=need1 70=need2 68=ord1 60=ord2
+    #             58=bot 50=faction 48=ordinal 40=oldent 38=newent
+    a.label('setup_spawn')
+    a.frame(0xa0)
+    a.strx(0, SP, 0x88)
+    is_cs(0, uniq('setup'))
+    a.tbz(16, 0, 'setup_round')
+    a.ldrx(0, SP, 0x88)
+    a.bl(F['spawnBRBots'])
+    a.ldrx(0, SP, 0x88)
+    a.bl('count_humans')                  # x0=h1 x1=h2
+    a.strx(0, SP, 0x68)                   # ord1 = h1
+    a.strx(1, SP, 0x60)                   # ord2 = h2
+    a.cmpi(0, 4)
+    a.bcond(GE, 'setup_need1_zero')
+    a.movx(16, 4)
+    a.subreg(16, 16, 0)
+    a.strx(16, SP, 0x78)
+    a.b('setup_need2')
+    a.label('setup_need1_zero')
+    a.strx(31, SP, 0x78)
+    a.label('setup_need2')
+    a.cmpi(1, 4)
+    a.bcond(GE, 'setup_need2_zero')
+    a.movx(16, 4)
+    a.subreg(16, 16, 1)
+    a.strx(16, SP, 0x70)
+    a.b('setup_loop_init')
+    a.label('setup_need2_zero')
+    a.strx(31, SP, 0x70)
+    a.label('setup_loop_init')
+    a.strx(31, SP, 0x80)                  # i = 0
+    a.label('setup_loop')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x80)
+    a.ldrx(2, 0, 0x580)
+    a.cmpr(1, 2)
+    a.bcond(GE, 'setup_round')
+    a.ldrx(2, 0, 0x578)
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.strx(2, SP, 0x58)                   # bot
+    # faction: isi need1 dulu, lalu need2, sisanya bergantian
+    a.ldrx(16, SP, 0x78)
+    a.cmpr(1, 16)
+    a.bcond(LT, 'setup_f1')
+    a.ldrx(17, SP, 0x70)
+    a.addreg(16, 16, 17)
+    a.cmpr(1, 16)
+    a.bcond(LT, 'setup_f2')
+    a.ubfx(16, 1, 0, 1)
+    a.addi(16, 16, 1)
+    a.strx(16, SP, 0x50)
+    a.b('setup_ord')
+    a.label('setup_f1')
+    a.movx(16, 1)
+    a.strx(16, SP, 0x50)
+    a.b('setup_ord')
+    a.label('setup_f2')
+    a.movx(16, 2)
+    a.strx(16, SP, 0x50)
+    a.label('setup_ord')
+    a.ldrx(16, SP, 0x50)
+    a.cmpi(16, 1)
+    a.bcond(EQ, 'setup_ord1')
+    a.ldrx(16, SP, 0x60)
+    a.strx(16, SP, 0x48)
+    a.addi(16, 16, 1)
+    a.strx(16, SP, 0x60)
+    a.b('setup_rekey')
+    a.label('setup_ord1')
+    a.ldrx(16, SP, 0x68)
+    a.strx(16, SP, 0x48)
+    a.addi(16, 16, 1)
+    a.strx(16, SP, 0x68)
+    a.label('setup_rekey')
+    a.ldrx(3, SP, 0x58)                   # bot
+    a.ldrw(16, 3, 0)
+    a.strw(16, SP, 0x40)                  # oldent
+    a.ldrb(16, 3, 4)                      # slot
+    a.ldrx(17, SP, 0x50)
+    a.movx(9, 1)
+    a.movk(9, 0x100, 16)                  # 0x1000000
+    a.mulx(17, 17, 9)
+    a.orrreg(16, 16, 17)
+    a.strw(16, SP, 0x38)                  # newent
+    a.ldrx(17, SP, 0x50)
+    a.strb(17, 3, 5)                      # bot faction
+    a.strb(17, 3, 0xbc)                   # player faction
+    a.strw(16, 3, 0)                      # bot ent
+    a.strw(16, 3, 0x20)                   # player ent
+    a.ldrw(17, SP, 0x40)
+    a.cmprw(16, 17)
+    a.bcond(EQ, 'setup_maps')
+    a.ldrx(0, SP, 0x88)
+    a.movrw(1, 17)
+    a.bl('delete_hp_life')
+    a.label('setup_maps')
+    a.ldrx(0, SP, 0x88)
+    a.ldrw(1, SP, 0x38)
+    a.bl('set_hp_life')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x58)
+    a.ldrx(2, SP, 0x48)
+    a.bl('place_bot')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x58)
+    a.bl('equip_bot')
+    a.ldrx(1, SP, 0x80)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x80)
+    a.b('setup_loop')
+    a.label('setup_round')
+    a.ldrx(0, SP, 0x88)
+    a.movx(2, 1)
+    a.strx(2, 0, 0x70)                    # ronde = 1
+    a.unframe(0xa0)
+    a.b(0x51c270)
+
+    # ================= antar-ronde: reset bot =================
+    # Mengganti bl postBannerEdge di 0x520448; args x0=m, x1..x3 waktu.
+    # frame 0xa0: 88=m 80/78/70=waktu 68=i 60=bot 58=ord1 50=ord2 48=ord
+    a.label('post_banner')
+    a.frame(0xa0)
+    a.strx(0, SP, 0x88)
+    a.strx(1, SP, 0x80)
+    a.strx(2, SP, 0x78)
+    a.strx(3, SP, 0x70)
+    a.bl(F['postBannerEdge'])
+    a.ldrx(0, SP, 0x88)
+    is_cs(0, uniq('post'))
+    a.tbz(16, 0, 'post_done')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(16, 0, 0x580)
+    a.cbz(16, 'post_done')
+    a.bl('count_humans')
+    a.strx(0, SP, 0x58)
+    a.strx(1, SP, 0x50)
+    a.strx(31, SP, 0x68)
+    a.label('post_loop')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x68)
+    a.ldrx(2, 0, 0x580)
+    a.cmpr(1, 2)
+    a.bcond(GE, 'post_broadcast')
+    a.ldrx(2, 0, 0x578)
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.strx(2, SP, 0x60)                   # bot
+    a.ldrb(16, 2, 5)
+    a.cmpiw(16, 1)
+    a.bcond(EQ, 'post_ord1')
+    a.ldrx(16, SP, 0x50)
+    a.strx(16, SP, 0x48)
+    a.addi(16, 16, 1)
+    a.strx(16, SP, 0x50)
+    a.b('post_reset')
+    a.label('post_ord1')
+    a.ldrx(16, SP, 0x58)
+    a.strx(16, SP, 0x48)
+    a.addi(16, 16, 1)
+    a.strx(16, SP, 0x58)
+    a.label('post_reset')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(3, SP, 0x60)
+    a.ldrw(1, 3, 0)
+    a.bl('set_hp_life')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x60)
+    a.ldrx(2, SP, 0x48)
+    a.bl('place_bot')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x60)
+    a.bl('equip_bot')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x60)
+    a.bl('broadcast_revive')
+    a.ldrx(1, SP, 0x68)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x68)
+    a.b('post_loop')
+    a.label('post_broadcast')
+    a.ldrx(0, SP, 0x88)
+    a.bl('broadcast_pri')
+    a.ldrx(0, SP, 0x88)
+    a.bl('send_equips_all')
+    a.label('post_done')
+    a.unframe(0xa0)
+    a.ret()
+
+    # ================= retire bot se-faction =================
+    # Mengganti bl retireOneBRBot di 0x51c604; x0=m, session pemanggil
+    # di [sp,#0x4f0] sebelum frame cave dibuat.
+    # frame 0xa0: 88=m 80=session 78=faction 70=i 68=bot 60=idx 58=ent
+    #             50/48/40=payload ptr/len/cap
+    a.label('retire_same')
+    a.ldrx(1, SP, 0x4f0)                  # session baru (stack pemanggil)
+    a.frame(0xa0)
+    a.strx(0, SP, 0x88)
+    a.strx(1, SP, 0x80)
+    is_cs(0, uniq('retire'))
+    a.tbz(16, 0, 'retire_original')
+    a.ldrx(1, SP, 0x80)
+    a.cbz(1, 'retire_original')
+    a.ldrb(16, 1, 0x191)
+    a.strx(16, SP, 0x78)
+    a.cmpiw(16, 1)
+    a.bcond(EQ, 'retire_find_init')
+    a.cmpiw(16, 2)
+    a.bcond(NE, 'retire_original')
+    a.label('retire_find_init')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(16, 0, 0x580)
+    a.subi(16, 16, 1)
+    a.strx(16, SP, 0x70)                  # i = len-1
+    a.label('retire_find')
+    a.ldrx(1, SP, 0x70)
+    a.cmpi(1, 0)
+    a.bcond(LT, 'retire_done')            # tidak ada bot se-faction
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(2, 0, 0x578)
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.ldrb(16, 2, 5)
+    a.ldrx(17, SP, 0x78)
+    a.cmpr(16, 17)
+    a.bcond(EQ, 'retire_found')
+    a.subi(1, 1, 1)
+    a.strx(1, SP, 0x70)
+    a.b('retire_find')
+    a.label('retire_found')
+    a.strx(2, SP, 0x68)                   # bot
+    a.strx(1, SP, 0x60)                   # idx
+    a.ldrw(16, 2, 0)
+    a.strw(16, SP, 0x58)                  # ent
+    # PlayerDead(ent, pos, 0,0,0,0, 1, 0) -> broadcast cmd 0x6b
+    a.ldrd(0, 2, 0x130); a.ldrd(1, 2, 0x138); a.ldrd(2, 2, 0x140)
+    a.ldrw(0, SP, 0x58)
+    a.movr(1, 31); a.movr(2, 31); a.movr(3, 31)
+    a.movr(4, 31); a.movr(5, 31)
+    a.movx(6, 1)
+    a.movr(7, 31)
+    a.bl(F['playerDead'])
+    a.strx(0, SP, 0x50); a.strx(1, SP, 0x48); a.strx(2, SP, 0x40)
+    a.ldrx(0, SP, 0x88)
+    a.movw(1, 0x6b)
+    a.ldrx(2, SP, 0x50); a.ldrx(3, SP, 0x48); a.ldrx(4, SP, 0x40)
+    a.movx(5, 1)
+    a.bl(F['sendVarAll'])
+    a.ldrx(0, SP, 0x88)
+    a.ldrw(1, SP, 0x58)
+    a.bl('delete_hp_life')
+    # hapus dari slice: tukar dengan elemen terakhir, len--
+    # (store pointer memakai write barrier seperti kode Go asli)
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(2, 0, 0x578)                   # ptr
+    a.ldrx(3, 0, 0x580)                   # len
+    a.subi(4, 3, 1)                       # last idx
+    a.addshift(5, 2, 4, 3)
+    a.ldrx(6, 5, 0)                       # last bot
+    a.ldrx(7, SP, 0x60)                   # idx
+    a.addshift(8, 2, 7, 3)                # &slice[idx]
+    a.adrp(17, WB_ENABLED)
+    a.ldrw(17, 17, WB_ENABLED & 0xFFF)
+    a.cbz(17, 'retire_swap')
+    a.ldrx(9, 8, 0)                       # old
+    a.movr(0, 6)                          # new (pola gcWriteBarrier2 Go:
+    a.bl(F['gcWriteBarrier2'])             #  x0=new, lalu stp new,old)
+    a.stp(6, 9, 25, 0)
+    a.label('retire_swap')
+    a.strx(6, 8, 0)
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(2, 0, 0x578)
+    a.ldrx(3, 0, 0x580)
+    a.subi(4, 3, 1)
+    a.addshift(5, 2, 4, 3)                # &slice[last]
+    a.adrp(17, WB_ENABLED)
+    a.ldrw(17, 17, WB_ENABLED & 0xFFF)
+    a.cbz(17, 'retire_clear')
+    a.ldrx(9, 5, 0)
+    a.movr(0, 31)
+    a.bl(F['gcWriteBarrier2'])
+    a.stp(31, 9, 25, 0)
+    a.label('retire_clear')
+    a.strx(31, 5, 0)
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(3, 0, 0x580)
+    a.subi(3, 3, 1)
+    a.strx(3, 0, 0x580)
+    a.label('retire_done')
+    a.unframe(0xa0)
+    a.ret()
+    a.label('retire_original')
+    a.ldrx(0, SP, 0x88)
+    a.bl(F['retireOneBRBot'])
+    a.unframe(0xa0)
+    a.ret()
+
+    # ---------- konstanta double ----------
+    while (a.pc - CAVE_VA) % 8:
+        a.nop()
+
+    def data_double(name, value):
+        a.label(name)
+        a.words.append(('data', struct.pack('<d', value)))
+        a.words.append(('skip',))
+
+    data_double('const_half', 0.5)
+    data_double('const_zero', 0.0)
+    data_double('const_spread', 1.2)
+    data_double('const_spread_mid', 3.6)
+    data_double('const_lat_step', 1.8)
+    data_double('const_lat_mid', 2.7)
+    data_double('const_fwd', 0.8)
+
+    cave = a.resolve()
+    assert len(cave) <= CAVE_SIZE, len(cave)
+    return cave, a.labels
+
+
+def branch_word(pc, target, link=False):
+    off = target - pc
+    assert off % 4 == 0 and -(1 << 27) <= off < (1 << 27)
+    return (0x94000000 if link else 0x14000000) | ((off >> 2) & 0x3FFFFFF)
+
+
+def sites(labels):
+    """VA -> (byte asli hex, kata baru cave CS)."""
+    L = labels
+    b = lambda va, name: branch_word(va, L[name])
+    bl = lambda va, name: branch_word(va, L[name], link=True)
+    return {
+        0x4eb8b0: ('01845039', b(0x4eb8b0, 'gate_spawn')),
+        0x4eb8b8: ('5b6500d0', b(0x4eb8b8, 'spawn_target')),
+        0x4eb8d4: ('3ff000f1', b(0x4eb8d4, 'spawn_cap')),
+        0x4ec600: ('02845039', b(0x4ec600, 'gate_joins')),
+        0x4ec810: ('03845039', b(0x4ec810, 'gate_equips')),
+        0x4f0180: ('900b40f9', b(0x4f0180, 'nav_roam')),
+        0x4f04e0: ('900b40f9', b(0x4f04e0, 'nav_zone_goal')),
+        0x4f4b5c: ('06845039', b(0x4f4b5c, 'gate_step')),
+        0x4f4cac: ('06a45039', b(0x4f4cac, 'phase_step')),
+        0x4f9d74: ('06845039', b(0x4f9d74, 'gate_relay')),
+        0x4f9e98: ('87a45039', b(0x4f9e98, 'phase_relay')),
+        0x51b204: ('02845039', b(0x51b204, 'gate_admit_first')),
+        0x51b220: ('02a45039', b(0x51b220, 'phase_admit_first')),
+        0x51b63c: ('43845039', b(0x51b63c, 'gate_bind')),
+        0x51c268: ('e20340b2', b(0x51c268, 'setup_spawn')),
+        0x51c5d0: ('01845039', b(0x51c5d0, 'retire_gate')),
+        0x51c5d8: ('01a45039', b(0x51c5d8, 'retire_phase')),
+        0x51c5fc: ('3f0002eb', b(0x51c5fc, 'retire_cmp')),
+        0x51c604: ('7741ff97', bl(0x51c604, 'retire_same')),
+        0x51cb8c: ('02845039', b(0x51cb8c, 'gate_admit_later')),
+        0x51cba8: ('02a45039', b(0x51cba8, 'phase_admit_later')),
+        0x51d74c: ('01845039', b(0x51d74c, 'gate_run')),
+        0x51fd50: ('900b40f9', b(0x51fd50, 'fallback_entry')),
+        0x520448: ('ba020094', bl(0x520448, 'post_banner')),
+        0x522494: ('02845039', b(0x522494, 'gate_takeover')),
+        0x5224b0: ('02a45039', b(0x5224b0, 'phase_takeover')),
+    }
+
+
+def va2off(va):
+    return va - 0x10000
+
+
+def word_at(data, va):
+    return struct.unpack_from('<I', data, va2off(va))[0]
+
+
+def sha(region):
+    return hashlib.sha256(region).hexdigest()
+
+
+def classify(data):
+    """Kembalikan 'orig' | 'training' | 'cs' | 'training+cs' | None."""
+    if len(data) < CAVE_OFF + CAVE_SIZE:
+        return None
+    p_type, p_flags = struct.unpack_from('<II', data, PHDR3_OFF)
+    p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, p_align = \
+        struct.unpack_from('<QQQQQQ', data, PHDR3_OFF + 8)
+    if (p_type, p_flags, p_offset, p_vaddr, p_align) != (1, 5, 0, 0x10000, 0x10000):
+        return None
+    train_region = bytes(data[TRAIN_CAVE_OFF:TRAIN_CAVE_OFF + TRAIN_CAVE_SIZE])
+    cs_region = bytes(data[CAVE_OFF:CAVE_OFF + CAVE_SIZE])
+    train_sha = sha(train_region)
+    cs_sha = sha(cs_region)
+    has_train_cave = train_sha == TRAIN_CAVE_SHA256
+    train_zero = train_sha == ZERO_SHA256
+    cs_zero = cs_sha == ZERO_SHA256
+
+    def train_sites_ok(shared_state):
+        # shared_state: 'orig' | 'training' | 'cs' | 'training+cs'.
+        # Situs bersama pada hasil CS dicek terpisah oleh cs_sites_ok.
+        for va, (orig_hex, train_word) in TRAIN_SITES.items():
+            cur = word_at(data, va)
+            if va in SHARED_SITES and shared_state in ('cs', 'training+cs'):
+                continue
+            want = train_word if shared_state in ('training', 'training+cs') \
+                else struct.unpack('<I', bytes.fromhex(orig_hex))[0]
+            if cur != want:
+                return False
+        return True
+
+    def cs_sites_ok(has_training):
+        _cave, labels = build_cave(has_training)
+        for va, (_orig, new_word) in sites(labels).items():
+            if word_at(data, va) != new_word:
+                return False
+        return True
+
+    def cs_cave_ok(has_training):
+        cave, _labels = build_cave(has_training)
+        return cs_region[:len(cave)] == cave and not any(cs_region[len(cave):])
+
+    def cs_orig_sites_ok():
+        _cave, labels = build_cave(False)
+        for va, (orig_hex, _new) in sites(labels).items():
+            if va in SHARED_SITES:
+                continue
+            if word_at(data, va) != struct.unpack(
+                    '<I', bytes.fromhex(orig_hex))[0]:
+                return False
+        return True
+
+    if p_filesz == OLD_FILESZ and p_memsz == OLD_FILESZ:
+        if train_zero and cs_zero and train_sites_ok('orig') \
+                and cs_orig_sites_ok():
+            return 'orig'
+        return None
+    if p_filesz == TRAIN_FILESZ and p_memsz == TRAIN_FILESZ:
+        if has_train_cave and cs_zero and train_sites_ok('training') \
+                and cs_orig_sites_ok():
+            return 'training'
+        return None
+    if p_filesz == NEW_FILESZ and p_memsz == NEW_FILESZ:
+        if train_zero and cs_cave_ok(False) and train_sites_ok('cs') \
+                and cs_sites_ok(False):
+            return 'cs'
+        if has_train_cave and cs_cave_ok(True) \
+                and train_sites_ok('training+cs') and cs_sites_ok(True):
+            return 'training+cs'
+        return None
+    return None
+
+
+def main(argv):
+    if len(argv) != 3:
+        print(__doc__)
+        return 2
+    data = bytearray(open(argv[1], 'rb').read())
+    kind = classify(data)
+    if kind is None:
+        print('TOLAK: binary tidak cocok (bukan asli, bukan patch '
+              'training persis, bukan hasil CS persis)', file=sys.stderr)
+        return 1
+    if kind in ('cs', 'training+cs'):
+        open(argv[2], 'wb').write(data)
+        print('sudah terpatch persis (%s); output sama dengan input' % kind)
+        return 0
+    has_training = kind == 'training'
+    cave, labels = build_cave(has_training)
+    site_map = sites(labels)
+    struct.pack_into('<Q', data, PHDR3_OFF + 32, NEW_FILESZ)
+    struct.pack_into('<Q', data, PHDR3_OFF + 40, NEW_FILESZ)
+    data[CAVE_OFF:CAVE_OFF + len(cave)] = cave
+    for va, (_orig, new_word) in site_map.items():
+        struct.pack_into('<I', data, va2off(va), new_word)
+    # verifikasi hasil sebelum ditulis
+    want = 'training+cs' if has_training else 'cs'
+    if classify(data) != want:
+        print('TOLAK: verifikasi hasil patch gagal', file=sys.stderr)
+        return 1
+    open(argv[2], 'wb').write(data)
+    print('OK: %s -> %s, %d situs patch, cave %d byte di VA %#x'
+          % (kind, want, len(site_map), len(cave), CAVE_VA))
+    for name in ('gate_step', 'setup_spawn', 'post_banner', 'retire_same'):
+        print('  %s = %#x' % (name, labels[name]))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
