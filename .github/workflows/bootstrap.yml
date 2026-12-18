@@ -21,10 +21,7 @@ jobs:
           ls -la /tmp/new
           src=/tmp/new/ff22lan-patcher-repo
           test -d "$src"
-          rsync -a --delete --exclude='.git/' "$src"/ ./
-          sed -i 's/v2\.1\./v2.3./g; s/v2\.2\./v2.3./g' .github/workflows/build.yml
-          grep -n "v2.3" .github/workflows/build.yml
-          rm -f .github/workflows/bootstrap.yml
+          rsync -a --delete --exclude='.git/' --exclude='.github/' "$src"/ ./
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
