@@ -1092,25 +1092,16 @@ def sites(labels):
         # ke pengiriman daftar; cmd 334 enter=0 (keluar shop) tetap
         # ditolak guard sebelumnya, enter=1 tetap terkirim.
         0x52e350: ('80000036', branch_word(0x52e350, 0x52e360)),
-        # portal arena Training: handleTrainingIntoPortal menolak
-        # portal 1/1001/1006 ("social portal disabled", log saja) dan
-        # portal tak dikenal ("unknown portal", log saja), dest zona 1
-        # diblokir di handler dan teleportTraining -- pemain terjebak
-        # di area sosial dan tidak bisa masuk arena pertempuran.
-        # Perbaikan: semua ID portal masuk lookup; ID 2/3 dan portal
-        # terdaftar di trainingPortals berperilaku asli; ID sosial/
-        # tak dikenal jatuh ke tujuan portal 2 (battleZoneSpawns,
-        # zona 2); blokir zona 1 dicabut.
-        0x531ce0: ('a0000054', 0xD503201F),   # b.eq social -> nop
-        0x531ce8: ('60000054', 0xD503201F),   # b.eq social -> nop
-        0x531cf0: ('01050054', branch_word(0x531cf0, 0x531d90)),
-        0x531e50: ('c1140054', branch_word(0x531e50, 0x531e08)),
-        # Tujuan zona 1 (portal 1009 di map, sosial) TIDAK boleh lolos
-        # apa adanya: pemain ter-teleport ke spawn sosial = tetap di
-        # tempat, terlihat "tidak bisa masuk arena" (bukti perangkat
-        # v2.9.0). Alihkan ke pembangun tujuan portal 2 (arena zona 2).
-        0x531ee0: ('400b0054', 0x54000000 | (((0x531e08 - 0x531ee0) >> 2) & 0x7FFFF) << 5),
-        0x532668: ('c00e0054', 0xD503201F),   # teleport zona 1 -> nop
+        # Portal Training SENGAJA tidak dipatch: handleTrainingIntoPortal
+        # (0x531bc0) + teleportTraining (0x532640) dipulihkan persis
+        # seperti binary asli / versi terbukti sebelum regresi v2.10
+        # (portal merah tidak bisa masuk arena sesudah 6 situs portal
+        # ditambahkan). Tabel trainingPortals asli hanya berisi
+        # 1002->zona2 battle, 1003->4, 1004/1010->3, 1005->5,
+        # 1011->8, 1012->9 (tidak ada 1009, tidak ada dest zona 1);
+        # fallback ID 2->battle zona2, ID 3->zona3, ID sosial
+        # 1/1001/1006 dan tak dikenal ditolak seperti aslinya.
+        # Jangan tambahkan situs portal lagi tanpa bukti perangkat.
         # penanda teman Training: PRI bot faksi lawan (lihat pri_faction)
         0x501f80: ('c7144039', b(0x501f80, 'pri_faction')),
         # reseed join bot semua mode (lihat reseed_bots di cave):

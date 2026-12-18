@@ -4,12 +4,20 @@
  * Smoke/unit test for the downloaded-map catalogue overlay. Run AFTER
  * applying the overlay onto a copy of the server tree:
  *
+ * Card-grid invariant (Kas device screenshot, 18 Dec 2026): the
+ * client renders one card per GameOpeningInfo entry and does NOT
+ * group per-map duplicates — 16 entries squeezed/clipped/overlapped.
+ * Default catalogue is therefore one entry per mode (6); per-map BR
+ * entries are explicit opt-in (FF22_BR_MAPS=all or a list) only.
+ * Downloaded-map choice + random draw use map_ids/available_maps.
+ *
  *   node tests/map-catalog.test.js
  *
  * Mock ctx only; no account, no network. Covers: BR map ids proven
  * from the 1.70 client config (mode_id=1 rows), display-name honesty,
  * available_maps normalisation/intersection, FF22_BR_MAPS switches,
- * GameOpeningInfo per-map BR entries, and protobuf round-trip.
+ * GameOpeningInfo one-card-per-mode default (+per-map opt-in), and
+ * protobuf round-trip.
  */
 
 const assert = require('assert');
@@ -70,28 +78,30 @@ function catalogue() {
     catalog.commonBrMaps([[], null]).map((m) => m.mapId), [1, 3, 4, 5, 14, 21]);
 
   // --- FF22_BR_MAPS switches ------------------------------------------
-  assert.deepStrictEqual(catalog.advertisedBrMaps({}).map((m) => m.mapId),
+  // Default (unset) is Bermuda only: one BR card per match mode.
+  assert.deepStrictEqual(catalog.advertisedBrMaps({}).map((m) => m.mapId), [1]);
+  assert.deepStrictEqual(catalog.advertisedBrMaps({ FF22_BR_MAPS: 'all' }).map((m) => m.mapId),
     [1, 3, 4, 5, 14, 21]);
   assert.deepStrictEqual(catalog.advertisedBrMaps({ FF22_BR_MAPS: '0' }).map((m) => m.mapId), [1]);
   assert.deepStrictEqual(catalog.advertisedBrMaps({ FF22_BR_MAPS: '3' }).map((m) => m.mapId), [1, 3]);
   assert.deepStrictEqual(catalog.advertisedBrMaps({ FF22_BR_MAPS: '21,777' }).map((m) => m.mapId), [1, 21]);
 
-  // --- GameOpeningInfo: BR entry per map, both match modes ------------
+  // --- GameOpeningInfo default: one card per mode ---------------------
   delete process.env.FF22_BR_MAPS;
   delete process.env.FF22_LONEWOLF;
   delete process.env.FF22_CSRANKED;
   const modes = catalogue();
   const ranked = modes.filter((m) => m.game_mode === 1 && m.match_mode === 2);
   const classic = modes.filter((m) => m.game_mode === 1 && m.match_mode === 1);
-  assert.deepStrictEqual(ranked.map((m) => m.map_id), [1, 3, 4, 5, 14, 21]);
-  assert.deepStrictEqual(classic.map((m) => m.map_id), [1, 3, 4, 5, 14, 21]);
+  assert.deepStrictEqual(ranked.map((m) => m.map_id), [1], 'one BR-Ranked card (Bermuda)');
+  assert.deepStrictEqual(classic.map((m) => m.map_id), [1], 'one BR card (Bermuda)');
   assert.strictEqual(ranked[0].name, 'Bermuda');
-  assert.strictEqual(ranked[1].name, 'Paradise');
   assert.strictEqual(ranked[0].is_new, false, 'proven Bermuda is not new');
-  assert(ranked.slice(1).every((m) => m.is_new), 'experimental maps flagged is_new');
   assert(modes.every((m) => m.visual_map && m.match_mode_image), 'posters non-empty');
   assert.strictEqual(new Set(modes.map((m) => m.sort_id)).size, modes.length, 'sort_id unique');
-  assert.strictEqual(modes.length, 16, '6 ranked + 6 classic + CS-Ranked + CS + LW + Training');
+  assert.strictEqual(new Set(modes.map((m) => `${m.game_mode}/${m.match_mode}`)).size,
+    modes.length, 'no duplicate mode cards');
+  assert.strictEqual(modes.length, 6, 'BR-Ranked + BR + CS-Ranked + CS + LW + Training');
   // Non-BR entries unchanged.
   assert(modes.some((m) => m.map_id === 1 && m.game_mode === 15 && m.match_mode === 6));
   assert(modes.some((m) => m.map_id === 11 && m.game_mode === 43));
@@ -100,16 +110,25 @@ function catalogue() {
   const decoded = roundTrip('GameOpeningInfoRes',
     gameOpening.handler({ region: 'ID', language: 'en' }, ctx));
   const dModes = decoded.opening_info_list.gameOpeningInfos;
-  assert.strictEqual(dModes.length, 16);
+  assert.strictEqual(dModes.length, 6);
   assert.deepStrictEqual(
     dModes.filter((m) => m.game_mode === 1 && m.match_mode === 1).map((m) => m.map_id),
-    [1, 3, 4, 5, 14, 21]);
-  assert.strictEqual(dModes[1].name, 'Paradise', 'proto name field survives round-trip');
+    [1]);
+  assert.strictEqual(dModes[0].name, 'Bermuda', 'proto name field survives round-trip');
 
-  // Kill switch restores Bermuda-only BR; restriction keeps 1+3.
+  // Explicit opt-in still advertises per-map entries (known to break
+  // the card grid on device; experiments only).
+  process.env.FF22_BR_MAPS = 'all';
+  const all = catalogue();
+  assert.strictEqual(all.length, 16, 'BR_MAPS=all: 6 ranked + 6 classic + 4 other modes');
+  const allRanked = all.filter((m) => m.game_mode === 1 && m.match_mode === 2);
+  assert.deepStrictEqual(allRanked.map((m) => m.map_id), [1, 3, 4, 5, 14, 21]);
+  assert.strictEqual(allRanked[1].name, 'Paradise');
+  assert(allRanked.slice(1).every((m) => m.is_new), 'experimental maps flagged is_new');
+  // 0 = same as default; an explicit list keeps exactly those maps.
   process.env.FF22_BR_MAPS = '0';
   const off = catalogue();
-  assert.strictEqual(off.length, 6, 'BR_MAPS=0: original 6-entry catalogue');
+  assert.strictEqual(off.length, 6, 'BR_MAPS=0: 6-entry catalogue');
   assert(off.filter((m) => m.game_mode === 1).every((m) => m.map_id === 1));
   process.env.FF22_BR_MAPS = '1,3';
   const restricted = catalogue();

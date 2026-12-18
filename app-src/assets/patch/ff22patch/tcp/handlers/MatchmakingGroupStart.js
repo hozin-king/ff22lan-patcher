@@ -92,10 +92,12 @@ async function handler(reqObj, ctx) {
       }
     }
   }
-  matchmaker.enqueueParty(accounts, mode, partyId, availableByAccount);
+  if (group) await groups.setMatchmakingState(group.id, true);
+  // Awaited: START_NTF must not reach the client before the queue
+  // writes land, or a fast cancel could be undone by a late hset.
+  await matchmaker.enqueueParty(accounts, mode, partyId, availableByAccount);
 
   if (group) {
-    await groups.setMatchmakingState(group.id, true);
     const info = groups.toGroupInfo(group);
     groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
       group_info: info,

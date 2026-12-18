@@ -89,7 +89,7 @@ function notifyEntry(ctx, entry, subcmd, typeName, obj) {
 async function joinHandler(reqObj, ctx) {
   const entry = ctx.entry || null;
   const channelType = Number(reqObj.channel_type);
-  if (entry) entry.chatVia = true; // this socket carries the client's chat UI
+  if (entry) { entry.chatVia = true; entry.chatViaAt = Date.now(); } // this socket carries the client's chat UI
   ctx.logger.info(`[tcp] CHANNEL join type=${channelType} channel=${reqObj.channel_id} ` +
     `lang=${reqObj.channel_lang || ''} uid=${ctx.account.uid} via=${ctx.connKind || 'notify'}`);
 
@@ -201,7 +201,7 @@ async function textHandler(reqObj, ctx) {
   const isRecruit = recruitGroupId !== 0 || extraInfo !== '';
   if (content.length > MAX_CONTENT) return null;
   if (!content && !isRecruit) return null;
-  if (ctx.entry) ctx.entry.chatVia = true;
+  if (ctx.entry) { ctx.entry.chatVia = true; ctx.entry.chatViaAt = Date.now(); }
   const channelType = Number(reqObj.channel_type);
 
   if (channelType === WHISPER) {
@@ -230,11 +230,50 @@ async function textHandler(reqObj, ctx) {
   }
 
   if (!isWorld(reqObj, ctx.entry)) {
-    ctx.logger.info(`[tcp] CHANNEL text non-world type=${channelType} uid=${ctx.account.uid} group=${recruitGroupId} extra=${extraInfo.slice(0, 80)} (dropped)`);
-    return null;
+    // Layered bypass for the Rekrut button: a recruit-shaped post
+    // (group_id != 0) is a public lobby recruitment, never private
+    // group/clan/room chat, whatever channel_type the client stamped
+    // on it. Dropping it for a non-WORLD type made the Rekrut button
+    // silently do nothing; relay it as a world recruit post instead
+    // (payload preserved below). Plain non-world chatter still drops.
+    if (!recruitGroupId) {
+      ctx.logger.info(`[tcp] CHANNEL text non-world type=${channelType} uid=${ctx.account.uid} group=${recruitGroupId} extra=${extraInfo.slice(0, 80)} (dropped)`);
+      return null;
+    }
+    ctx.logger.info(`[tcp] CHANNEL recruit non-world type=${channelType} uid=${ctx.account.uid} group=${recruitGroupId} (relayed as world recruit)`);
   }
   const channelId = Number(reqObj.channel_id) ||
     (ctx.entry && ctx.entry.worldChannelId) || dummyChat.DEFAULT_WORLD_CHANNEL_ID;
+  // Layered bypass: a client whose chat UI opened without a JOIN_CHANNEL
+  // reaching us (join lost pre-auth, sent on a socket that died, or the
+  // UI simply never joins) would send into a void — no JOIN_WORLD_CHAN_NTF,
+  // no history, and its own echo may be dropped by a UI that does not
+  // consider itself in the channel. The first world TEXT_MSG on a socket
+  // that never explicitly joined therefore performs the join sequence
+  // first (NTF + history incl. fresh recruit posts), then the echo.
+  if (ctx.entry && !ctx.entry.worldJoinedExplicit) {
+    ctx.entry.worldChat = true;
+    ctx.entry.worldJoinedExplicit = true;
+    ctx.entry.worldChannelId = channelId;
+    ctx.entry.worldLang = reqObj.channel_lang || ctx.entry.worldLang || 'id';
+    dummyChat.forGateway(ctx.gateway, ctx.logger)
+      .noteWorldChannel(channelId, ctx.entry.worldLang);
+    notifyEntry(ctx, ctx.entry, EChannel.JOIN_WORLD_CHAN_NTF, 'tcp.JoinWorldChanNtf', {
+      channel_id: channelId,
+      left_talk_times_default: 999,
+      left_talk_times_fast: 999,
+      daily_msg_limit_default: 999,
+      daily_msg_limit_fast: 999,
+      enable_custom_msg: true
+    });
+    try {
+      const replayed = dummyChat.replayWorldHistory(ctx.gateway, ctx.entry);
+      ctx.logger.info(`[tcp] CHANNEL implicit join on first TEXT_MSG uid=${ctx.account.uid} ` +
+        `channel=${channelId} via=${ctx.connKind || 'notify'} history=${replayed}`);
+    } catch (e) {
+      ctx.logger.warn(`[tcp] CHANNEL implicit-join history replay failed: ${e.message}`);
+    }
+  }
   const msg = dummyChat.buildTextMsg(ctx.account, content, {
     channelId,
     lang: reqObj.channel_lang || (ctx.entry && ctx.entry.worldLang) || 'id',

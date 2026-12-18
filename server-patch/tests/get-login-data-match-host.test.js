@@ -75,10 +75,20 @@ async function login(localAddress) {
     'guest: node ping host = IP LAN host, bukan pin 127.0.0.1');
   assert.strictEqual(guest.ping_addr_desc_list[0].ip, '192.168.1.50',
     'guest: ping addr = IP LAN host');
+  // Chat global + notifikasi mengikuti aturan yang sama: guest tidak
+  // boleh diarahkan ke 127.0.0.1:10200 (ponselnya sendiri) — itu yang
+  // membuat chat global/tab Rekrut kosong di guest.
+  assert.strictEqual(guest.chat_addr, '192.168.1.50:10200',
+    'guest: chat_addr = IP LAN host:10200, bukan pin 127.0.0.1');
+  assert.strictEqual(guest.notification_channel, '192.168.1.50:10300',
+    'guest: notification_channel = IP LAN host:10300');
 
   const host = await login('127.0.0.1');
   assert.strictEqual(host.game_server_node_manager[0].server_ip, '127.0.0.1',
     'host lokal tetap 127.0.0.1');
+  assert.strictEqual(host.chat_addr, '127.0.0.1:10200', 'host: chat tetap 127.0.0.1:10200');
+  assert.strictEqual(host.notification_channel, '127.0.0.1:10300',
+    'host: notifikasi tetap 127.0.0.1:10300');
 
   const v4mapped = await login('::ffff:192.168.1.51');
   assert.strictEqual(v4mapped.game_server_node_manager[0].server_ip, '192.168.1.51',

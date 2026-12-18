@@ -342,7 +342,10 @@ function buildActivityDescResponse(baseUrl = '', nowMs = Date.now()) {
     const isSeasonal = act.cycle === 'season' || !!act.themeSlot;
     const startSec = isSeasonal ? season.seasonInfo.open_time : longStart;
     const endSec = isSeasonal ? season.seasonInfo.end_time : longEnd;
-    const img = act.image_asset ? `${resolvedBase}${act.image_asset}` : '';
+    // Banner image: config rows carry no image_asset, which left every
+    // event banner blank. Fall back to the local poster asset.
+    const img = act.image_asset ? `${resolvedBase}${act.image_asset}`
+      : `${resolvedBase}/assets/smokey_news.jpg`;
     let title = act.act_title;
     let text = act.act_text;
     if (act.cycle === 'season' && !act.themeSlot) {
@@ -414,12 +417,48 @@ function buildActivityDescResponse(baseUrl = '', nowMs = Date.now()) {
     };
   });
 
+  // Lobby entrance banners: one per festival group, always inside its
+  // window (season window for seasonal groups, long window otherwise).
+  // This used to ship [] — and LoginGetDesc overwrites the static
+  // _loginDescData entrance_list with this response — so the lobby event
+  // entrance/banner never rendered.
+  const entrance_list = activity_festivals.map((f, i) => {
+    const seasonal = Number(f.event_id) === 103 || Number(f.event_id) === 104;
+    const st = seasonal ? season.seasonInfo.open_time : longStart;
+    const en = seasonal ? season.seasonInfo.end_time : longEnd;
+    return {
+      id: Number(f.event_id),
+      show_time: st,
+      start_time_stamp: st,
+      end_time_stamp: en,
+      go_url: '',
+      go_pos: 101,
+      cdn_url: `${resolvedBase}/assets/smokey_news.jpg`,
+      tip_cdn_url: `${resolvedBase}/assets/smokey_news.jpg`,
+      start_time: formatUtcTs(st),
+      end_time: formatUtcTs(en)
+    };
+  });
+
   return {
     activity_descs,
     activity_festivals,
-    entrance_list: [],
-    bingo_info: [],
-    bingo_rewards_info: [],
+    entrance_list,
+    bingo_info: [{
+      level: 1,
+      key_id: 801000079,
+      init_key_num: 1,
+      cost_key_num: 1,
+      cost_diamond: 10,
+      start_time: longStart,
+      end_time: longEnd
+    }],
+    bingo_rewards_info: [1, 2, 3].map((id) => ({
+      id,
+      level: id,
+      activity_ids: activity_descs.slice(0, 1).map((a) => a.activity_id),
+      awards: [{ award_type: 2, award_id: 0, award_num: 100 * id, award_max_num: 100 * id, award_expire_time: 0 }]
+    })),
     event_integret_pages: [],
     lobby_game_enter_styles: []
   };
@@ -468,7 +507,8 @@ function claimActivities(account, activityIds = [], nowMs = Date.now()) {
       changed: false,
       walletChanged: false,
       touchedItemIds: [],
-      awards: { items: [], coins: 0, gems: 0, exps: 0, activeness: 0, accelerators: 0 }
+      awards: { items: [], coins: 0, gems: 0, exps: 0, activeness: 0, accelerators: 0 },
+      activitys: buildActivityInfoResponse(null, nowMs).activitys
     };
   }
 
@@ -533,7 +573,13 @@ function claimActivities(account, activityIds = [], nowMs = Date.now()) {
     changed,
     walletChanged,
     touchedItemIds: [...touched],
-    awards: totalSpec
+    awards: totalSpec,
+    // Post-claim states (claimed = STATE_CLAIMED) so callers/tests can
+    // verify the button state flipped without a second round-trip. The
+    // wire response (CSGetActivityRewardsRes) carries only awards; the
+    // client re-reads state via GetActivityInfo / login splash, both of
+    // which build from the same persisted claim maps.
+    activitys: buildActivityInfoResponse(account, nowMs).activitys
   };
 }
 

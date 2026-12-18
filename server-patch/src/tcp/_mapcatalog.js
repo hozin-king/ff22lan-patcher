@@ -184,16 +184,35 @@ function commonBrMaps(availableLists) {
 }
 
 /**
- * Which BR maps GameOpeningInfo advertises.
- *  - FF22_BR_MAPS unset: every known BR map (Bermuda first).
- *  - FF22_BR_MAPS=0/false/no/off: Bermuda only (original catalogue).
+ * Which BR maps GameOpeningInfo advertises as catalogue entries.
+ *
+ * Device-proven 18 Dec 2026 (Kas screenshot, v2.12): the client does
+ * NOT group per-map entries into one BR / BR-Ranked card. Advertising
+ * all 6 BR maps for both match modes (16 entries total) squeezed the
+ * mode grid — cards rendered narrow/clipped/overlapping. The grid is
+ * sized for one card per mode, so the DEFAULT catalogue is Bermuda
+ * only: BR-Ranked + BR + CS-Ranked + CS + Lone Wolf + Training
+ * (6 server entries; Craftland/Custom are client-side cards).
+ *
+ * That does not remove map choice: the 'Pilih Map' picker is
+ * client-side over downloaded maps — it already showed Bermuda +
+ * Paradise while the server catalogue was Bermuda-only — and the
+ * chosen/downloaded maps reach the server as map_ids/available_maps
+ * for the matchmaker random draw (see matchmaker.pickMatchMap),
+ * independent of how many catalogue entries exist.
+ *
+ *  - FF22_BR_MAPS unset or 0/false/no/off: Bermuda only (default,
+ *    one card per mode — the rendering that fits the client grid).
+ *  - FF22_BR_MAPS=all: every known BR map, Bermuda first. Explicit
+ *    opt-in only; known to break the card grid on device.
  *  - FF22_BR_MAPS=1,3: exactly those known BR maps, catalogue order;
  *    Bermuda is always kept so BR can never vanish from the menu.
+ *    Also opt-in: each extra map adds a card per BR match mode.
  */
 function advertisedBrMaps(env = process.env) {
   const raw = String((env && env.FF22_BR_MAPS) || '').trim();
-  if (!raw) return [...BR_MAPS];
-  if (/^(0|false|no|off)$/i.test(raw)) return [BR_MAPS[0]];
+  if (!raw || /^(0|false|no|off)$/i.test(raw)) return [BR_MAPS[0]];
+  if (/^all$/i.test(raw)) return [...BR_MAPS];
   const wanted = new Set(normalizeMapIds(raw.split(/[,\s;]+/)));
   wanted.add(1);
   return BR_MAPS.filter((m) => wanted.has(m.mapId));

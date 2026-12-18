@@ -24,7 +24,10 @@
  *   GROUP(5)/READY(15)           dummy teammates are forced ready; in a
  *                                dummy-captain group, all-real-ready auto-
  *                                starts matchmaking (the dummy captain has
- *                                no client to press START), un-ready cancels
+ *                                no client to press START); un-ready cancels
+ *                                the queue (GroupOps, every group) and every
+ *                                cancel path re-arms real members' ready
+ *                                flags so Siap works again after a cancel
  *   GROUP(5)/START(9)            heal dummy ready + group_mode capacity
  *   MATCHMAKING(3)/GROUPSTART(3) same heal before the original handler
  *
@@ -49,6 +52,7 @@ const {
 const groups = require('../groups');
 const rooms = require('../rooms');
 const matchmaker = require('../matchmaker');
+const { stopGroupMatchmaking } = require('../_stopMatchmaking');
 const { getBus } = require('../../bus/instance');
 const { getRepo } = require('../../db/repo');
 const dummy = require('../../handlers/_dummy');
@@ -211,7 +215,7 @@ async function startGroupMatch(group, ctx) {
         matchmaker.sanitizeMapIds(m.available_maps));
     }
   }
-  matchmaker.enqueueParty(accounts, modeFromGroup(group, ctx), group.id, availableByAccount);
+  await matchmaker.enqueueParty(accounts, modeFromGroup(group, ctx), group.id, availableByAccount);
   groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
     group_info: info, avg_wait_time_sec: 15
   });
@@ -247,7 +251,9 @@ async function maybeAutoStart(group, ctx) {
   if (!dummy.enabled() || !dummyCaptain(group)) return false;
   if (Number(group.state) === groups.STATE_MATCHMAKING) {
     if (await anyRealQueued(group)) return false;
-    await groups.setMatchmakingState(group.id, false); // stale state, heal
+    // Stale state, heal — but NOT the ready reset that normally ends a
+    // cycle: the caller just pressed READY and that press must stick.
+    await groups.setMatchmakingState(group.id, false, { resetReady: false });
     group = { ...group, state: groups.STATE_IDLE };
   }
   if (!(group.members || []).every((m) => m.ready)) return false;
@@ -280,22 +286,14 @@ async function maybeAutoStart(group, ctx) {
 }
 
 /** Un-readying in a dummy-captain group cancels the queued match (the
- *  dummy captain cannot press STOP either). */
+ *  dummy captain cannot press STOP either). The original GroupOps
+ *  READY handler now cancels the queue on un-ready for every group, so
+ *  this only fires if that path did not run; either way the shared
+ *  stop path resets state + ready flags and broadcasts fresh info. */
 async function cancelAutoStart(group, ctx) {
   if (!group || Number(group.state) !== groups.STATE_MATCHMAKING) return false;
   autoStarting.delete(Number(group.id));
-  await groups.setMatchmakingState(group.id, false);
-  const realIds = (group.members || [])
-    .map((m) => Number(m.account_id))
-    .filter((id) => id && !dummy.isDummyPlayerId(id));
-  matchmaker.cancelMany(realIds);
-  const info = groups.toGroupInfo(group);
-  const stopper = (group.members || []).find((m) => Number(m.account_id) === Number(ctx.account.uid))
-    || (group.members || [])[0] || { account_id: ctx.account.uid };
-  groups.broadcast(group, null, EGroup.STOP_NTF, 'tcp.GroupStopNtf', {
-    stoper_info: groups.toMemberInfo(stopper, group.map_ids), group_info: info
-  });
-  groups.broadcast(group, null, EMatchmaking.STOP_NTF, 'tcp.Empty', {}, EProtocol.MATCHMAKING);
+  await stopGroupMatchmaking(group, ctx.account.uid);
   ctx.logger.info(`[dummy] auto-start cancelled group=${group.id} by uid=${ctx.account.uid}`);
   return true;
 }
@@ -473,10 +471,11 @@ async function materializeDummyGroup(captainId, ctx) {
       account_id: Number(acc.uid), nickname: acc.nickname, region: acc.region || 'ME',
       join_time: Math.floor(Date.now() / 1000), level: acc.level || 1,
       avatar_id: sel.avatar_id || 101000001, skin_color: sel.skin_color || 38,
-      clothes: [], ready: true, rank: acc.rank || 1,
+      clothes: Array.isArray(sel.clothes) ? [...sel.clothes] : [], ready: true, rank: acc.rank || 1,
       ranking_points: acc.ranking_points || 0, banner_id: sel.banner_id || 0,
-      head_pic: sel.head_pic || 0, role: 0, shows: [], available_maps: [1],
-      cs_rank: 1, cs_ranking_points: 0, using_version: 0
+      head_pic: sel.head_pic || 0, role: 0,
+      shows: Array.isArray(sel.shows) ? [...sel.shows] : [], available_maps: [1],
+      cs_rank: acc.cs_rank || 1, cs_ranking_points: acc.cs_ranking_points || 0, using_version: 0
     };
   };
   const group = {
@@ -489,7 +488,11 @@ async function materializeDummyGroup(captainId, ctx) {
     difficulty: 0,
     match_mode: 1,
     group_code: String(100000 + ((Number(captainId) * 7919) % 900000)),
-    is_public: false,
+    // Public: a recruit post's join button must let the caller straight
+    // in. Private would route GROUP/JOIN to a join request addressed to
+    // the dummy captain, who has no client to approve it — the button
+    // would hang forever.
+    is_public: true,
     secret_code: '',
     required_rank: 0,
     group_tag: '',
@@ -585,7 +588,15 @@ const groupJoinHandler = {
   reqType: 'tcp.GroupJoinReq',
   resType: 'tcp.Empty',
   async handler(reqObj, ctx) {
-    const participantId = Number(reqObj && reqObj.participant_id);
+    // The Rekrut tab's join button may identify the target by
+    // partic_group_id (the recruit post's group_id) with participant_id
+    // unset/zero; checking participant_id alone sent those joins to
+    // joinRequestOrAccept, which failed JOINNONEXISTENTGROUP because
+    // the dummy group had never materialised. Accept either field.
+    const participantId = dummy.isDummyPlayerId(reqObj && reqObj.participant_id)
+      ? Number(reqObj.participant_id)
+      : (dummy.isDummyPlayerId(reqObj && reqObj.partic_group_id)
+        ? Number(reqObj.partic_group_id) : Number(reqObj && reqObj.participant_id));
     if (!dummy.enabled() || !dummy.isDummyPlayerId(participantId)) {
       return groups.runOp(ctx, async () => {
         const res = await groups.joinRequestOrAccept(ctx.account, reqObj);

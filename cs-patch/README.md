@@ -296,3 +296,10 @@ perbaikan respawn Training (isi ulang item + nol timer), jadi
 `TRAIN_CAVE_SHA256` dan kata `TRAIN_SITES` pri_faction/reseed
 diperbarui; rantai training->CS dari binary asli lolos +
 idempotent. Detail audit: `../training-patch/README.md`.
+
+Portal Training dipulihkan (18 Des 2026): 6 situs portal
+regresi v2.10 dihapus dari `TRAIN_SITES` (dan dari
+`patch_training_br_bot.py` + `MatchServerPatches.java`);
+handler portal/teleport kembali persis binary asli/versi
+terbukti. Rantai training->CS dari binary asli lolos +
+idempotent. Detail: `../training-patch/README.md`.

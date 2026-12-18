@@ -91,6 +91,15 @@
  * The queue bucket key uses the effective candidate set, so players
  * whose draws could not satisfy each other never merge into one
  * match, while [1,2] and [2,1] (same candidates) still do.
+ *
+ * OVERLAY (ready/cancel cycle repair): enqueue/enqueueParty/cancel/
+ * cancelMany return promises and start/stop handlers await them — as
+ * fire-and-forget writes, a cancel hdel could land after a re-ready
+ * enqueue hset and silently delete the new queue entry, and an
+ * enqueue hset could resurrect a just-cancelled queue. formMatch also
+ * awaits the group idle transition, which now re-arms member ready
+ * flags (groups.setMatchmakingState) so Siap works again after a
+ * cancel and after returning from a match.
  */
 
 const crypto = require('crypto');
@@ -361,14 +370,21 @@ async function enqueueOne(bus, account, mode, partyId, partySize = 1) {
   return joinedAt;
 }
 
+// enqueue/enqueueParty/cancel/cancelMany return promises (existing
+// fire-and-forget callers are unaffected). Start/stop handlers await
+// them: when both were fire-and-forget, a cancel hdel could land AFTER
+// a re-ready enqueue hset and silently delete the new queue entry
+// (state=MATCHMAKING, queue empty, searching forever), and an enqueue
+// hset could land after a quick cancel and resurrect a cancelled queue.
 function enqueue(account, _gateway, rawMode, partyId = 0) {
   const accountId = account.uid || account.account_id;
   const bus = getBus();
-  if (!bus || !accountId) return;
+  if (!bus || !accountId) return Promise.resolve();
   const mode = normalizeMode(rawMode);
-  enqueueOne(bus, account, mode, partyId, 1)
+  const done = enqueueOne(bus, account, mode, partyId, 1)
     .catch((e) => logger.warn(`[mm] enqueue uid=${accountId}: ${e.message}`));
   logger.info(`[mm] enqueue uid=${accountId} mode=${modeKey(mode)} maps=[${mode.map_ids.join(',')}] available=[${mode.available_maps.join(',')}] host=${mode.host || '-'}${partyId ? ` party=${partyId}` : ''}`);
+  return done;
 }
 
 // availableByAccount (optional Map/object uid -> available_maps):
@@ -379,7 +395,7 @@ function enqueue(account, _gateway, rawMode, partyId = 0) {
 // entry also keeps its own list as own_available_maps.
 function enqueueParty(accounts, rawMode, partyId, availableByAccount) {
   const bus = getBus();
-  if (!bus || !Array.isArray(accounts) || !accounts.length) return;
+  if (!bus || !Array.isArray(accounts) || !accounts.length) return Promise.resolve();
   const mode = normalizeMode(rawMode);
   const pid = Number(partyId || 0);
   const ids = [];
@@ -400,29 +416,65 @@ function enqueueParty(accounts, rawMode, partyId, availableByAccount) {
     }
   }
   if (partyAvailable !== null) mode.available_maps = partyAvailable;
+  const writes = [];
   for (const acc of accounts) {
     const accountId = Number(acc && (acc.uid || acc.account_id) || 0);
     if (!accountId) continue;
     ids.push(accountId);
     const own = ownAvailable(accountId);
     const entryMode = own ? { ...mode, own_available_maps: own } : mode;
-    enqueueOne(bus, acc, entryMode, pid, partySize)
-      .catch((e) => logger.warn(`[mm] enqueueParty uid=${accountId}: ${e.message}`));
+    writes.push(enqueueOne(bus, acc, entryMode, pid, partySize)
+      .catch((e) => logger.warn(`[mm] enqueueParty uid=${accountId}: ${e.message}`)));
   }
   logger.info(`[mm] enqueueParty party=${pid} players=[${ids.join(',')}] mode=${modeKey(mode)} maps=[${mode.map_ids.join(',')}] available=[${mode.available_maps.join(',')}] host=${mode.host || '-'}`);
+  return Promise.all(writes);
 }
 
 function cancel(accountId) {
   const bus = getBus();
-  if (!bus || !accountId) return;
-  bus.hdel(QUEUE_KEY, accountId).catch((e) => logger.warn(`[mm] cancel uid=${accountId}: ${e.message}`));
+  if (!bus || !accountId) return Promise.resolve();
+  return bus.hdel(QUEUE_KEY, accountId)
+    .catch((e) => logger.warn(`[mm] cancel uid=${accountId}: ${e.message}`));
 }
 
 function cancelMany(accountIds) {
   const bus = getBus();
   const ids = (Array.isArray(accountIds) ? accountIds : []).map(Number).filter(Boolean);
-  if (!bus || !ids.length) return;
-  bus.hdel(QUEUE_KEY, ...ids).catch((e) => logger.warn(`[mm] cancelMany: ${e.message}`));
+  if (!bus || !ids.length) return Promise.resolve();
+  return bus.hdel(QUEUE_KEY, ...ids)
+    .catch((e) => logger.warn(`[mm] cancelMany: ${e.message}`));
+}
+
+async function isQueued(accountId) {
+  const bus = getBus();
+  if (!bus || !accountId) return false;
+  return !!(await bus.hget(QUEUE_KEY, String(accountId)).catch(() => null));
+}
+
+async function anyQueued(accountIds) {
+  for (const id of (Array.isArray(accountIds) ? accountIds : [])) {
+    if (await isQueued(id)) return true;
+  }
+  return false;
+}
+
+// True when any of accountIds holds a queue entry for THIS party
+// (partyId === group id), as opposed to a solo queue entry. Lets the
+// un-ready path cancel a party search even if the group state record
+// desynced to idle, without treating a member's solo queue as a party
+// search.
+async function anyQueuedParty(accountIds, partyId) {
+  const bus = getBus();
+  const pid = Number(partyId || 0);
+  if (!bus || !pid) return false;
+  for (const id of (Array.isArray(accountIds) ? accountIds : [])) {
+    const raw = await bus.hget(QUEUE_KEY, String(id)).catch(() => null);
+    if (!raw) continue;
+    try {
+      if (Number(JSON.parse(raw).partyId || 0) === pid) return true;
+    } catch (_) { /* unreadable entry: not proof of a party search */ }
+  }
+  return false;
 }
 
 async function queueSize() {
@@ -629,9 +681,12 @@ async function formMatch(entries) {
   for (const e of entries) {
     if (e.partyId) partyIds.add(Number(e.partyId));
   }
-  for (const pid of partyIds) {
-    groups.setMatchmakingState(pid, false).catch(() => {});
-  }
+  // Match formed = lobby cycle ends: idle + ready flags re-armed (see
+  // groups.setMatchmakingState), so returning to the lobby after the
+  // match does not leave Siap stuck ready. Awaited before the suss
+  // handoff so a fast cancel/re-ready cannot race the reset.
+  await Promise.all([...partyIds].map((pid) =>
+    groups.setMatchmakingState(pid, false).catch(() => {})));
 
   for (const e of entries) {
    try {
@@ -734,6 +789,9 @@ module.exports = {
   enqueueParty,
   cancel,
   cancelMany,
+  isQueued,
+  anyQueued,
+  anyQueuedParty,
   queueSize,
   startService,
   stopService,

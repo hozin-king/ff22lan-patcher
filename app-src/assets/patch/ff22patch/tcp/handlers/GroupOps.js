@@ -9,6 +9,7 @@
 const { EProtocol, EGroup, EGroupErr, EGroupLeaveReason, EMatchmaking } = require('../protocol');
 const groups = require('../groups');
 const matchmaker = require('../matchmaker');
+const { stopGroupMatchmaking, stopIfQueueEmpty } = require('../_stopMatchmaking');
 const { getRepo } = require('../../db/repo');
 const { getBus } = require('../../bus/instance');
 const dummy = require('../../handlers/_dummy');
@@ -127,7 +128,7 @@ const leaveHandler = {
   reqType: 'tcp.GroupLeaveReq',
   resType: 'tcp.Empty',
   async handler(_reqObj, ctx) {
-    matchmaker.cancel(ctx.account.uid);
+    await matchmaker.cancel(ctx.account.uid);
     const res = await groups.leave(ctx.account.uid, EGroupLeaveReason.NORMAL);
     if (res && !res.dismissed) {
       groups.broadcast(res.group, ctx.account.uid, EGroup.LEAVE_NTF, 'tcp.GroupLeaveNtf', {
@@ -135,6 +136,8 @@ const leaveHandler = {
         reason: EGroupLeaveReason.NORMAL,
         group_info: groups.toGroupInfo(res.group)
       });
+      // Leaver was the only queued member: end survivors' cycle.
+      await stopIfQueueEmpty(res.group, ctx.account.uid);
     }
     return {};
   }
@@ -162,6 +165,24 @@ const readyHandler = {
   async handler(reqObj, ctx) {
     return groups.runOp(ctx, async () => {
       const group = await groups.setReady(ctx.account.uid, reqObj.ready);
+      if (!reqObj.ready) {
+        // Un-readying while the party is searching cancels the queue
+        // for everybody (previously only the dummy-captain path did;
+        // in a real-captain group the party stayed queued and the
+        // match formed anyway). The stop path also resets the other
+        // real members' ready flags so the whole lobby re-arms.
+        // Party search = state says so, OR a party queue entry survives
+        // a desynced idle state record (checking state alone left the
+        // teammates queued and ready-stuck in that case).
+        const memberIds = (group.members || []).map((m) => m.account_id);
+        if (Number(group.state) === groups.STATE_MATCHMAKING
+          || await matchmaker.anyQueuedParty(memberIds, group.id)) {
+          const fresh = await stopGroupMatchmaking(group, ctx.account.uid);
+          return groups.toGroupInfo(fresh);
+        }
+        // Not party-searching: still drop the caller's own solo queue.
+        await matchmaker.cancel(ctx.account.uid);
+      }
       const info = groups.toGroupInfo(group);
       groups.broadcast(group, ctx.account.uid, EGroup.READY_NTF, 'tcp.GroupInfo', info);
       return info;
@@ -210,7 +231,10 @@ const startHandler = {
             matchmaker.sanitizeMapIds(m.available_maps));
         }
       }
-      matchmaker.enqueueParty(accounts, mode, group.id, availableByAccount);
+      // Awaited: START_NTF must not reach the client before the queue
+      // write lands, or a fast cancel hdel could run first and the
+      // enqueue hset would resurrect the cancelled queue.
+      await matchmaker.enqueueParty(accounts, mode, group.id, availableByAccount);
       const avgWait = matchmaker.isTrainingMode(mode) ? 1 : 15;
       groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
         group_info: info,
@@ -237,16 +261,11 @@ const stopHandler = {
     return groups.runOp(ctx, async () => {
       const group = await groups.get(reqObj.group_id) || await groups.getByAccount(ctx.account.uid);
       if (!group) throw new groups.GroupError(EGroupErr.NOTINGROUP);
-      await groups.setMatchmakingState(group.id, false);
-      matchmaker.cancelMany((group.members || []).map((m) => m.account_id));
-      const info = groups.toGroupInfo(group);
-      const stopper = (group.members || []).find((m) => Number(m.account_id) === Number(ctx.account.uid))
-        || groups.toMemberInfo(group.members[0] || { account_id: ctx.account.uid }, group.map_ids);
-      groups.broadcast(group, null, EGroup.STOP_NTF, 'tcp.GroupStopNtf', {
-        stoper_info: groups.toMemberInfo(stopper, group.map_ids),
-        group_info: info
-      });
-      groups.broadcast(group, null, EMatchmaking.STOP_NTF, 'tcp.Empty', {}, EProtocol.MATCHMAKING);
+      // Shared cycle reset: dequeue (awaited) + idle + ready flags
+      // re-armed + GroupStopNtf with the FRESH group_info. This handler
+      // used to broadcast the pre-stop record (everyone ready=true),
+      // so Siap stayed dead after ready -> cancel.
+      await stopGroupMatchmaking(group, ctx.account.uid);
       return {};
     });
   }
@@ -261,6 +280,9 @@ const kickHandler = {
     return groups.runOp(ctx, async () => {
       const targetId = Number(reqObj.kickout_id || 0);
       const group = await groups.kick(ctx.account.uid, targetId);
+      // A kicked member must not stay queued (the match would form
+      // with them in it); survivors' cycle ends if nobody is queued.
+      await matchmaker.cancel(targetId);
       const info = groups.toGroupInfo(group);
       const ntf = {
         leaver_id: targetId,
@@ -269,6 +291,7 @@ const kickHandler = {
       };
       groups.pushToAccount(targetId, EGroup.LEAVE_NTF, 'tcp.GroupLeaveNtf', ntf);
       groups.broadcast(group, null, EGroup.LEAVE_NTF, 'tcp.GroupLeaveNtf', ntf);
+      await stopIfQueueEmpty(group, ctx.account.uid);
       return {};
     });
   }

@@ -30,31 +30,37 @@ function roundTrip(typeName, obj) {
 }
 
 (async () => {
-  // --- GameOpeningInfo: BR per known map + CS/CS-Ranked/LW/Training ----
-  // (per-map BR detail lives in tests/map-catalog.test.js)
+  // --- GameOpeningInfo: ONE card per mode (device screenshot 18 Dec
+  // 2026: 16 per-map entries squeezed/clipped/overlapping; the client
+  // does not group duplicates). Map choice/random ride map_ids +
+  // available_maps, not extra catalogue entries (map-catalog.test.js).
   delete process.env.FF22_LONEWOLF;
   delete process.env.FF22_BR_MAPS;
+  delete process.env.FF22_CSRANKED;
   const res = gameOpening.handler({ region: 'ID', language: 'en' }, ctx);
   const modes = res.opening_info_list.gameOpeningInfos;
-  assert.strictEqual(modes.length, 16, 'catalogue has 16 entries');
+  assert.strictEqual(modes.length, 6, 'catalogue has 6 entries (one card per mode)');
   const keys = modes.map((m) => `${m.map_id}/${m.game_mode}/${m.match_mode}`);
   assert.deepStrictEqual(keys, [
-    '1/1/2', '3/1/2', '4/1/2', '5/1/2', '14/1/2', '21/1/2',
-    '1/1/1', '3/1/1', '4/1/1', '5/1/1', '14/1/1', '21/1/1',
-    '1/15/6', '1/15/1', '11/43/1', '7/23/5'
+    '1/1/2', '1/1/1', '1/15/6', '1/15/1', '11/43/1', '7/23/5'
   ]);
-  const lw = modes[14];
+  assert.deepStrictEqual(modes.map((m) => m.tips),
+    ['BR-Ranked', 'BR', 'CS-Ranked', 'CS', 'Lone Wolf', 'Training']);
+  assert.strictEqual(
+    new Set(modes.map((m) => `${m.game_mode}/${m.match_mode}`)).size, 6,
+    'no duplicate (game_mode, match_mode): no duplicate cards');
+  const lw = modes[4];
   assert.strictEqual(lw.tips, 'Lone Wolf');
   assert.strictEqual(lw.player_count_limit, '1');
   assert(lw.visual_map && lw.match_mode_image, 'poster urls non-empty');
-  assert.strictEqual(new Set(modes.map((m) => m.sort_id)).size, 16, 'sort_id unique');
+  assert.strictEqual(new Set(modes.map((m) => m.sort_id)).size, 6, 'sort_id unique');
 
   const decoded = roundTrip('GameOpeningInfoRes', res);
   const dModes = decoded.opening_info_list.gameOpeningInfos;
-  assert.strictEqual(dModes.length, 16);
-  assert.strictEqual(dModes[14].map_id, 11);
-  assert.strictEqual(dModes[14].game_mode, 43);
-  assert.strictEqual(dModes[14].match_mode, 1);
+  assert.strictEqual(dModes.length, 6);
+  assert.strictEqual(dModes[4].map_id, 11);
+  assert.strictEqual(dModes[4].game_mode, 43);
+  assert.strictEqual(dModes[4].match_mode, 1);
 
   // Kill switch restores the original catalogue exactly.
   process.env.FF22_LONEWOLF = '0';

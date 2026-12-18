@@ -79,6 +79,9 @@ def main():
     ap.add_argument("--delta-tag", default="delta-v1")
     ap.add_argument("--add", action="append", default=[], metavar="LOKAL=PATH/SERVER")
     ap.add_argument("--delete", action="append", default=[], metavar="PATH/SERVER")
+    ap.add_argument("--also-base", action="append", default=[],
+                    metavar="SHA256",
+                    help="manifest generasi cache lain yang delta kumulatif ini juga bisa diterapkan padanya (bisa ulang)")
     ap.add_argument("--required", action="store_true",
                     help="server basis tidak kompatibel dengan patcher baru")
     args = ap.parse_args()
@@ -136,8 +139,13 @@ def main():
     target_sha = sha256(build_manifest(target_entries))
 
     delta_lines = ["# ff22server-delta v1",
-                   "base-manifest-sha256=" + base_sha,
-                   "target-manifest-sha256=" + target_sha]
+                   "base-manifest-sha256=" + base_sha]
+    for extra in args.also_base:
+        if len(extra) != 64 or any(c not in "0123456789abcdef" for c in extra):
+            sys.exit("--also-base tidak valid: %r" % extra)
+        if extra != base_sha:
+            delta_lines.append("base-manifest-sha256=" + extra)
+    delta_lines.append("target-manifest-sha256=" + target_sha)
     for path in sorted(changes):
         _, size, digest = changes[path]
         delta_lines.append("%s|%d|%s" % (path, size, digest))

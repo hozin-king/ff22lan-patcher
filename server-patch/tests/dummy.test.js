@@ -234,8 +234,11 @@ function roundTrip(typeName, obj) {
   assert.strictEqual(offFriends.friends.length, 0);
   const offBoard = leaderboard.buildLeaderboardResponse(makeAccount(), { main_type: 1 });
   assert.strictEqual(offBoard.leaderboard_size, 1, 'only the caller, no dummy');
-  assert.deepStrictEqual(
-    require('../src/handlers/GetTopNDailyLeaderboard').handler({}, ctx), {});
+  // Daily board is a real board now (not a dummy stub): flag off still
+  // serves the caller, just without dummy rows.
+  const offDaily = require('../src/handlers/GetTopNDailyLeaderboard').handler({}, ctx);
+  assert.ok(offDaily.items.some((i) => i.account_id === account.uid), 'daily flag off: caller present');
+  assert.ok(!offDaily.items.some((i) => dummy.isDummyPlayerId(i.account_id)), 'daily flag off: no dummy');
   process.env.FF22_DUMMY = '1';
 
   console.log('dummy.test.js: ALL PASS');

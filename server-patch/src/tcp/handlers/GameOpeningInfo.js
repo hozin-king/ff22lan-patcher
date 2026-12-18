@@ -17,16 +17,23 @@
  * advertising the entry is the only missing piece. Kill switch:
  * FF22_LONEWOLF=0 restores the original 4-entry catalogue.
  *
- * Overlay (downloaded-map catalogue, 18 Dec 2026): BR is now advertised
- * once per known BR map (see ../_mapcatalog.js for provenance of every
- * id) for both BR-Ranked (match_mode 2) and classic BR (match_mode 1),
- * Bermuda (map 1) first, so the client's 'Pilih Map' picker and the
- * available_maps it reports via GroupOps line up with the server
- * catalogue instead of Bermuda being the only map the server knows.
- * Only Bermuda is proven end-to-end (match-server world/nav); the
- * other maps are experimental until device-tested and carry is_new.
- * Kill switch / restriction: FF22_BR_MAPS=0 (Bermuda only, original
- * catalogue) or FF22_BR_MAPS=1,3 (only those maps).
+ * Overlay (downloaded-map catalogue, 18 Dec 2026; corrected same day
+ * after Kas's device screenshot): BR was briefly advertised once per
+ * known BR map for both BR-Ranked (match_mode 2) and classic BR
+ * (match_mode 1) — 16 entries total — on the assumption the client
+ * groups them into one card per mode with a 'Pilih Map' picker. It
+ * does not: the screenshot shows the mode cards squeezed/clipped/
+ * overlapping. The client grid fits one card per mode, so the
+ * catalogue is back to ONE entry per mode (Bermuda, map 1, for both
+ * BR match modes): BR-Ranked, BR, CS-Ranked, CS, Lone Wolf,
+ * Training — 6 server entries, plus the client's own Craftland and
+ * Custom cards. Map choice does not need per-map entries: the
+ * 'Pilih Map' picker lists downloaded maps client-side (it showed
+ * Bermuda + Paradise while this catalogue was Bermuda-only) and the
+ * selection reaches the matchmaker as map_ids/available_maps for
+ * the random draw. See ../_mapcatalog.js for map provenance/support.
+ * Per-map entries remain an explicit opt-in for experiments only:
+ * FF22_BR_MAPS=all or FF22_BR_MAPS=1,3 (known to break the grid).
  */
 const config = require('../../../config/default');
 const { EProtocol, EMatchmaking } = require('../protocol');
@@ -70,23 +77,22 @@ const OPEN = (map_id, game_mode, match_mode, sort_id, tips, visualMapUrl, matchM
 function buildOpenModes(baseUrl) {
   // Use new paths when replacing the card artwork so clients fetch fresh images.
   // Main modes first and Training last (the cards most likely to be clipped
-  // are the least important), tips kept to <=9 chars so labels fit narrow
-  // cards. The per-map BR entries share game_mode/match_mode/tips with the
-  // Bermuda entry of the same block: the client is expected to group them
-  // into one BR / BR-Ranked card with a 'Pilih Map' picker (that picker
-  // already lists downloaded maps client-side). If a device instead shows
-  // one squeezed card per entry, FF22_BR_MAPS=0 restores the old catalogue
-  // without a rebuild — that rendering is NOT yet device-proven.
+  // are the least important), tips kept to <=9 chars so labels fit the
+  // cards. One entry per (game_mode, match_mode) by default — the client
+  // renders one card per entry and does not group duplicates (device
+  // screenshot 18 Dec 2026: 16 entries squeezed/clipped/overlapping).
   const rankPoster = `${baseUrl}/assets/br_ranked_mode_v2.jpg`;
   const brPoster = `${baseUrl}/assets/br_mode_v2.jpg`;
   const csPoster = `${baseUrl}/assets/cs_mode_v2.jpg`;
   const trainingPoster = `${baseUrl}/assets/br_mode.jpg`;
-  // BR per known map: ranked block first, then classic, Bermuda first
-  // in each block so the default selection stays the proven map.
+  // BR: ranked first, then classic, Bermuda (map 1) by default so the
+  // single BR card per match mode is the proven map; the downloaded-map
+  // picker + random draw work off map_ids/available_maps, not off extra
+  // catalogue entries. FF22_BR_MAPS=all/1,3 opts into per-map entries.
   // visual_map MUST remain non-empty because SetMapModeUI checks
   // string.IsNullOrEmpty(visualMapUrl) before loading match_mode_image.
-  // tips stays the mode label ('BR-Ranked'/'BR', <=9 chars for narrow
-  // cards); the per-map label rides in the proto `name` field.
+  // tips stays the short mode label ('BR-Ranked'/'BR'); the map label
+  // rides in the proto `name` field ('Bermuda' by default).
   const brMaps = mapCatalog.advertisedBrMaps();
   const modes = [
     // BR-Ranked (match_mode 2 -> UIGameModeRankItemController).

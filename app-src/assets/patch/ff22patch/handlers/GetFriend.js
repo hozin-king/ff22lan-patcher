@@ -102,7 +102,17 @@ async function handler(reqObj, ctx) {
     }
   }
   ctx.logger.info(`[ported] GetFriend uid=${account.uid} -> ${friends.length} friends (${onlineSet.size} online, ${virtualFriends.length} virtual, ${dummyCount} dummy)`);
-  return { friends, star_friends: [], friends_alias_info: [] };
+  // Star (favourite) tab + aliases: star = friends online right now (real
+  // presence or dummy-online), so the star tab is alive instead of empty;
+  // aliases are the caller's own SetFriendAlias entries.
+  const star_friends = friends
+    .filter((f) => Number(f.update_time) >= now - 60)
+    .slice(0, 8)
+    .map((f) => Number(f.account_id));
+  const friends_alias_info = Object.entries(account.ff22_friend_alias || {})
+    .filter(([, alias]) => typeof alias === 'string' && alias)
+    .map(([id, alias]) => ({ account_id: Number(id), alias }));
+  return { friends, star_friends, friends_alias_info };
 }
 
 module.exports = {

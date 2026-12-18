@@ -29,36 +29,32 @@ async function handler(reqObj, ctx) {
   const text = `LAN LIVEOPS [${season.seasonName} · ${theme.name}] | Gold: ${goldName} | Diamond: ${diaName} | ${discountWin.label} LIVE! Check Events for Hard Diamond Trials!${weekendTxt}`;
   ctx.logger.info(`[events] GetScrollMarquee -> "${text}"`);
 
-  const scrollMarquees = [
-      {
-        language: 'en',
-        order_in_this_language: 1,
-        content: text,
-        start_time: now - 60,
-        end_time: now + 86400 * 30,
-        region: 'BR',
-        gos_pos: 0,
-        gos_url: '',
-        use_embedded_browser: false,
-        sub_go_pos: '',
-        country_code: 'BR'
-      }
-  ];
-  // FF22_DUMMY: rotating lobby lines about the dummy population.
+  // The client filters marquee rows by language (and region): the old
+  // payload shipped the liveops line as en/BR and the dummy lines as
+  // id/<account region>, so an Indonesian client in another region saw
+  // neither set reliably. Emit every line in BOTH id and en, tagged with
+  // the caller's own region, so whichever locale the client asks for is
+  // populated.
+  const region = (ctx.account && ctx.account.region) || 'ID';
+  const lines = [text];
   if (dummy.enabled() && ctx.account) {
-    activity.marqueeLines(ctx.account).forEach((content, i) => {
+    lines.push(...activity.marqueeLines(ctx.account));
+  }
+  const scrollMarquees = [];
+  for (const language of ['id', 'en']) {
+    lines.forEach((content, i) => {
       scrollMarquees.push({
-        language: 'id',
-        order_in_this_language: 2 + i,
+        language,
+        order_in_this_language: i + 1,
         content,
         start_time: now - 60,
-        end_time: now + 86400,
-        region: ctx.account.region || 'BR',
+        end_time: now + 86400 * 30,
+        region,
         gos_pos: 0,
         gos_url: '',
         use_embedded_browser: false,
         sub_go_pos: '',
-        country_code: ctx.account.region || 'BR'
+        country_code: region
       });
     });
   }

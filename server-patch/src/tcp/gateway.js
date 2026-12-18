@@ -33,6 +33,7 @@ const tcpRouter = require('./router');
 const matchmaker = require('./matchmaker');
 const rooms = require('./rooms');
 const groups = require('./groups');
+const { stopIfQueueEmpty } = require('./_stopMatchmaking');
 const { getBus } = require('../bus/instance');
 const { Bus } = require('../bus');
 
@@ -117,6 +118,7 @@ function scheduleChatAutoJoin(entry) {
       entry.worldChat = true;
       entry.worldChannelId = channelId;
       entry.chatVia = true;
+      entry.chatViaAt = Date.now();
       dummyChat.forGateway(module.exports, logger).noteWorldChannel(channelId, entry.worldLang);
       notifyEntry(entry, dummyChat.PROTOCOL_CHANNEL, 5, 'tcp.JoinWorldChanNtf', {
         channel_id: channelId,
@@ -198,9 +200,24 @@ function handleConnection(socket, kind = 'notify') {
     }
     if (entry && sessions.get(entry.account.uid) && sessions.get(entry.account.uid).socket === socket) {
       sessions.delete(entry.account.uid);
-      matchmaker.cancel(entry.account.uid);
       rooms.handleDisconnect(entry.account.uid); // leave/dismiss any custom room + notify survivors
-      groups.handleDisconnect(entry.account.uid); // leave lobby group + notify survivors
+      // Dequeue + leave lobby group + notify survivors; if the leaver
+      // was the only queued member, end the survivors' matchmaking
+      // cycle too (state/ready reset) instead of leaving it stuck.
+      (async () => {
+        const uid = entry.account.uid;
+        try {
+          const before = await groups.getByAccount(uid).catch(() => null);
+          await matchmaker.cancel(uid);
+          await groups.handleDisconnect(uid);
+          if (before) {
+            const after = await groups.get(before.id).catch(() => null);
+            if (after) await stopIfQueueEmpty(after, uid);
+          }
+        } catch (e) {
+          logger.warn(`[tcp] disconnect group cleanup uid=${uid}: ${e.message}`);
+        }
+      })();
       markOffline(entry.account.uid); // clear cross-layer presence
       logger.info(`[tcp] disconnected uid=${entry.account.uid} (${peer})`);
     } else {

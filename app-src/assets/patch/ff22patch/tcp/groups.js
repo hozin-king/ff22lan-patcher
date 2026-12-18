@@ -17,6 +17,10 @@ const { lookup } = require('../protocol/protos');
 const { EProtocol, EGroup, EGroupErr, EGroupLeaveReason, EGroupMode } = require('./protocol');
 const { DEFAULT_REGION, nowSecs } = require('../handlers/_shared');
 const { groupPetInfo, loadoutSnapshot } = require('../handlers/_skillLoadout');
+// Standalone roster/id-space module (no requires of its own, so no cycle):
+// needed so ending a matchmaking cycle can tell dummy members (no client
+// to press READY, must stay ready) from real members (ready re-arms).
+const dummy = require('../handlers/_dummy');
 
 const GROUPS_KEY = 'groups';
 const MEMBERS_KEY = 'group:members';
@@ -489,13 +493,40 @@ async function changeAvailableMaps(accountId, groupId, availableMaps) {
   });
 }
 
-async function setMatchmakingState(groupId, active) {
+/**
+ * Re-arm the lobby ready cycle in place: the captain is always ready
+ * (create/leave-promotion convention) and dummy members stay ready (no
+ * client will ever press READY for them), but every real non-captain
+ * member goes back to not-ready so their Siap button works again.
+ */
+function resetReadyForNextMatch(group) {
+  (group.members || []).forEach((m, i) => {
+    m.ready = i === 0 || dummy.isDummyPlayerId(m.account_id);
+  });
+  return group;
+}
+
+/**
+ * Set the matchmaking state. Going idle ENDS the matchmaking cycle, so
+ * it also resets member ready flags (see resetReadyForNextMatch):
+ * previously no cancel path reset them, GroupInfo kept showing every
+ * member ready=true after ready -> cancel, and the client's Siap
+ * button stayed in its ready/disabled state forever ("siap lalu batal
+ * match, tidak bisa siap lagi"; a dummy captain also never re-auto-
+ * started because that needs a fresh READY press). Every cycle end
+ * funnels through here — GROUP STOP, GROUPCANCEL, CANCEL, un-ready,
+ * match formed — so resetting here fixes all of them at once.
+ * opts.resetReady=false is only for healing a stale MATCHMAKING state
+ * mid-READY-press, where the press itself must stay ready.
+ */
+async function setMatchmakingState(groupId, active, opts = {}) {
   const bus = getBus();
   if (!bus || !groupId) return null;
   return withGroupLock(bus, groupId, async () => {
     const group = await loadGroup(bus, groupId);
     if (!group) return null;
     group.state = active ? STATE_MATCHMAKING : STATE_IDLE;
+    if (!active && opts.resetReady !== false) resetReadyForNextMatch(group);
     await saveGroup(bus, group);
     return group;
   });
@@ -564,6 +595,7 @@ module.exports = {
   setPubPvt,
   changeAvailableMaps,
   setMatchmakingState,
+  resetReadyForNextMatch,
   runOp,
   handleDisconnect
 };

@@ -58,6 +58,27 @@ CS 0x592600, behavior 0x594600):
    per slot bot dan jumpFrac efektif = 0 (bot turun tick itu juga,
    menuju titik turun pemegang kendali). Hanya groupMode>0; bot tim
    lain/solo tidak berubah.
+
+   Perbaikan mendarat jauh (997 m, 18 Des 2026): target snapshot saat
+   eject saja tidak cukup -- leader meluncur (glide) ratusan meter
+   sesudah eject sedangkan bot jatuh ke titik eject dengan kecepatan
+   horizontal asli hanya 19,5 (skydive) / 11,5 (parasut) m/s dan
+   vy -26,5/-8,5, jadi bot mendarat dekat titik eject, leader jauh.
+   Hook kedua di stepBRBotDrop 0x4e9518 (ldr d2,[bot,#0x1c0]
+   dropTarget.x; bot=x0, Match=[sp,#0x98], vy=[sp,#0x38],
+   kecepatan horizontal=[sp,#0x40]) memperbarui dropTarget ke posisi
+   leader TIAP tick selama bot turun, menaikkan kecepatan horizontal
+   menjadi clamp(jarak ke target, asli, 80) m/s, dan meng-servo vy
+   ke ketinggian leader selama leader masih di udara (physx 1/2/4/15):
+   vy = clamp(-(8+0,8*(botY-leaderY)), vy asli, -3,5). Bot jadi
+   mengejar glide leader dan menunggu di ketinggian leader, bukan
+   mendarat duluan di titik eject. Leader sudah mendarat: vy asli,
+   target+kecepatan horizontal tetap mengikuti posisi leader.
+   Sekalian diperbaiki: cave lama menimpa d9 (jumpFrac) dengan
+   pointer Match, sehingga bot musuh/solo (tanpa manusia setim)
+   jumpFrac efektifnya ~0 dan eject di awal jalur pesawat, bukan
+   tersebar di jumpFrac aslinya. Kini jalur tanpa-manusia-setim
+   memuat ulang jumpFrac asli persis.
 2. Manusia setim mengikuti pemegang kendali. Hook bl ejectBRPlayer di
    handleBREject 0x4e4864: sesudah ejector turun, bila ejector adalah
    manusia pertama timnya, semua manusia setim yang masih onboard
@@ -91,13 +112,18 @@ LEADER_HOOK_VA = 0x4E4864
 LEADER_HOOK_ORIG = 0x94000017   # bl ejectBRPlayer
 RELAY_HOOK_VA = 0x4FA0E4
 RELAY_HOOK_ORIG = 0x54000060    # b.eq skip-bot (physx==3 onboard)
+DROP_HOOK_VA = 0x4E9518
+DROP_HOOK_ORIG = 0xFD40E002     # ldr d2,[x0,#0x1c0] dropTarget.x
+DROP_RETURN_VA = 0x4E951C
 NOP = 0xD503201F
-# Cave versi sebelumnya (tanpa relay onboard): boleh ditimpa agar
-# binary yang sudah terpatch plane-drop lama bisa di-upgrade.
+# Cave versi sebelumnya: boleh ditimpa agar binary yang sudah
+# terpatch plane-drop lama bisa di-upgrade. Urutan: tanpa relay
+# onboard; relay onboard + snapshot target saja (997 m).
 LEGACY_CAVE_SHA256 = (
-    "90008d90c9f54dcfa7ba70055f9417b44853e48b90dac5b8a988f4bd5f290d17")
+    "90008d90c9f54dcfa7ba70055f9417b44853e48b90dac5b8a988f4bd5f290d17",
+    "3201c9bb9f18f895ba12438b7d2ed36986aa982cecf2c59b8309523ac1bb5fa3")
 
-EQ, NE, GE, LT, HI = 0, 1, 10, 11, 8
+EQ, NE, GE, LT, HI, LS, GT = 0, 1, 10, 11, 8, 9, 12
 
 
 class Asm:
@@ -222,6 +248,23 @@ class Asm:
     def fsub(self, rd, rn, rm):
         self.emit(0x1E603800 | (rm << 16) | (rn << 5) | rd)
 
+    def movz_w(self, rd, imm):
+        self.emit(0x52800000 | (imm << 5) | rd)
+
+    def fsqrt(self, rd, rn):
+        self.emit(0x1E61C000 | (rn << 5) | rd)
+
+    def fneg(self, rd, rn):
+        self.emit(0x1E614000 | (rn << 5) | rd)
+
+    def fmov_reg(self, rd, rn):
+        self.emit(0x1E604000 | (rn << 5) | rd)
+
+    def fconst(self, rd, value):
+        # konstanta bulat kecil via movz+scvtf (w15 scratch)
+        self.movz_w(15, value)
+        self.scvtf_w(rd, 15)
+
     def ret(self):
         self.emit(0xD65F03C0)
 
@@ -259,9 +302,8 @@ def build_cave():
 
     # ---- 1. bot teammate mengikuti pemegang kendali ----
     labels["bot_follow"] = a.pc
-    a.ldrd(9, 1, 0x1B8)              # jumpFrac asli
     a.ldrx(9, SP, 0x568)             # Match (slot frame stepBRBots)
-    a.cbz(9, "bot_done", is64=True)
+    a.cbz(9, "bot_orig", is64=True)
     # vel bot = kecepatan pesawat (airline start +0x440, end +0x458,
     # duration +0x490) agar relay onboard mengikuti jalur pesawat;
     # duration tidak sah (<=1, cerminan guard server) -> vel.x=0 saja
@@ -284,13 +326,13 @@ def build_cave():
         a.strd(11, 1, vel)
     a.label("bot_vel_done")
     a.ldrb(10, 9, 0x423)             # groupMode
-    a.cbz(10, "bot_done")
+    a.cbz(10, "bot_orig")
     a.ldrb(10, 1, 5)                 # bot.team
     a.ldp(11, 12, 9, 8)              # players ptr,len
     a.mov_reg(13, 31)                # i = 0 (mov x13,xzr)
     a.label("bot_loop")
     a.cmp_reg(13, 12)
-    a.bcond(GE, "bot_done")
+    a.bcond(GE, "bot_orig")          # tanpa manusia setim: jumpFrac asli
     a.ldrx_reg(14, 11, 13)           # session
     a.cbz(14, "bot_next", is64=True)
     a.ldrb(15, 14, 0x191)            # session.team
@@ -328,9 +370,120 @@ def build_cave():
     a.fmov_imm(9, 2.0)               # ditahan di pesawat
     a.label("bot_done")
     a.b(BOT_RETURN_VA)
+    a.label("bot_orig")
+    a.ldrd(9, 1, 0x1B8)              # jumpFrac asli (musuh/solo tersebar)
+    a.b(BOT_RETURN_VA)
     a.label("bot_next")
     a.add_imm(13, 13, 1)
     a.b("bot_loop")
+
+    # ---- 1b. selama turun: target+kecepatan mengikuti leader ----
+    # Hook stepBRBotDrop 0x4e9518: bot=x0, Match=[sp,#0x98],
+    # vy=[sp,#0x38], kecepatan horizontal=[sp,#0x40]; d0/d1 sudah
+    # disimpan ke stack, x9-x15/d10-d14 bebas.
+    labels["drop_follow"] = a.pc
+    a.ldrx(9, SP, 0x98)              # Match
+    a.cbz(9, "drop_done", is64=True)
+    a.ldrb(10, 9, 0x423)             # groupMode
+    a.cbz(10, "drop_done")
+    a.ldrb(10, 0, 5)                 # bot.team
+    a.ldp(11, 12, 9, 8)              # players ptr,len
+    a.mov_reg(13, 31)
+    a.label("drop_loop")
+    a.cmp_reg(13, 12)
+    a.bcond(GE, "drop_done")         # tanpa manusia setim: target asli
+    a.ldrx_reg(14, 11, 13)           # session
+    a.cbz(14, "drop_next", is64=True)
+    a.ldrb(15, 14, 0x191)            # session.team
+    a.cmp_reg(15, 10, is64=False)
+    a.bcond(NE, "drop_next")
+    # manusia pertama satu tim = pemegang kendali (x14)
+    a.ldrb(15, 14, 0x158)            # physx
+    a.cmp_imm(15, 3, is64=False)
+    a.bcond(EQ, "drop_done")         # leader masih di pesawat: jangan kejar
+    # dropTarget = posisi leader sekarang + offset slot (tiap tick)
+    a.ldrd(10, 14, 0x210)            # playerPos.x
+    a.ldrd(11, 14, 0x220)            # playerPos.z
+    a.ldrb(15, 0, 4)                 # bot.slot
+    a.and_imm(15, 15, 3)
+    a.scvtf_w(12, 15)
+    a.fmov_imm(13, 4.0)
+    a.fmul(12, 12, 13)
+    a.fmov_imm(13, 6.0)
+    a.fadd(10, 10, 12)
+    a.fsub(10, 10, 13)               # x += (slot&3)*4-6
+    a.ldrb(15, 0, 4)
+    a.lsr_imm(15, 15, 2)
+    a.and_imm(15, 15, 3)
+    a.scvtf_w(12, 15)
+    a.fmov_imm(13, 4.0)
+    a.fmul(12, 12, 13)
+    a.fmov_imm(13, 6.0)
+    a.fadd(11, 11, 12)
+    a.fsub(11, 11, 13)               # z += ((slot>>2)&3)*4-6
+    a.strd(10, 0, 0x1C0)             # dropTarget.x
+    a.strd(11, 0, 0x1D0)             # dropTarget.z
+    # jarak horizontal bot -> target
+    a.ldrd(12, 0, 0x130)             # bot pos.x
+    a.fsub(12, 10, 12)
+    a.ldrd(13, 0, 0x140)             # bot pos.z
+    a.fsub(13, 11, 13)
+    a.fmul(12, 12, 12)
+    a.fmul(13, 13, 13)
+    a.fadd(12, 12, 13)
+    a.fsqrt(12, 12)                  # dist
+    # kecepatan horizontal = clamp(dist, asli, 80)
+    a.fconst(14, 80)
+    a.fcmp_reg(12, 14)
+    a.bcond(LS, "drop_hspeed")
+    a.fmov_reg(12, 14)
+    a.label("drop_hspeed")
+    a.ldrd(14, SP, 0x40)             # kecepatan horizontal asli
+    a.fcmp_reg(12, 14)
+    a.bcond(LS, "drop_vy_check")
+    a.strd(12, SP, 0x40)
+    # servo vy hanya selama leader di udara (physx 1/2/4/15)
+    a.label("drop_vy_check")
+    a.ldrb(15, 14, 0x158)            # physx leader (x14 utuh: d14 beda)
+    a.cmp_imm(15, 4, is64=False)
+    a.bcond(EQ, "drop_vy")
+    a.cmp_imm(15, 2, is64=False)
+    a.bcond(EQ, "drop_vy")
+    a.cmp_imm(15, 1, is64=False)
+    a.bcond(EQ, "drop_vy")
+    a.cmp_imm(15, 15, is64=False)
+    a.bcond(NE, "drop_done")         # leader di tanah: vy asli
+    a.label("drop_vy")
+    a.ldrd(10, 0, 0x138)             # bot pos.y
+    a.ldrd(11, 14, 0x218)            # leader playerPos.y
+    a.fsub(10, 10, 11)               # dy = botY - leaderY
+    a.fconst(11, 4)
+    a.fmul(10, 10, 11)
+    a.fconst(11, 5)
+    a.fdiv(10, 10, 11)               # 0,8*dy
+    a.fconst(11, 8)
+    a.fadd(10, 10, 11)
+    a.fneg(10, 10)                   # vy kandidat = -(8+0,8*dy)
+    a.ldrd(11, SP, 0x38)             # vy asli (batas tercepat)
+    a.fcmp_reg(10, 11)
+    a.bcond(GT, "drop_vy_cap")
+    a.fmov_reg(10, 11)
+    a.label("drop_vy_cap")           # batas terlambat -3,5
+    a.fconst(11, 7)
+    a.fconst(12, 2)
+    a.fdiv(11, 11, 12)
+    a.fneg(11, 11)
+    a.fcmp_reg(10, 11)
+    a.bcond(LS, "drop_vy_store")
+    a.fmov_reg(10, 11)
+    a.label("drop_vy_store")
+    a.strd(10, SP, 0x38)
+    a.label("drop_done")
+    a.ldrd(2, 0, 0x1C0)              # instruksi asli hook
+    a.b(DROP_RETURN_VA)
+    a.label("drop_next")
+    a.add_imm(13, 13, 1)
+    a.b("drop_loop")
 
     while (a.pc - CAVE_VA) % 16:
         a.emit(0xD503201F)           # nop
@@ -431,6 +584,9 @@ def patch(data):
          "leader eject hook"),
         (RELAY_HOOK_VA, RELAY_HOOK_ORIG, NOP,
          "relay onboard hook (NOP skip physx==3)"),
+        (DROP_HOOK_VA, DROP_HOOK_ORIG,
+         branch_word(DROP_HOOK_VA, labels["drop_follow"]),
+         "drop follow hook"),
     ]
     for va, orig, new, what in hooks:
         cur = word_at(va)
@@ -439,7 +595,7 @@ def patch(data):
         legacy_leader = (
             va == LEADER_HOOK_VA and
             hashlib.sha256(bytes(out[CAVE_OFF:CAVE_OFF + CAVE_SIZE]))
-            .hexdigest() == LEGACY_CAVE_SHA256 and
+            .hexdigest() in LEGACY_CAVE_SHA256 and
             cur & 0xFC000000 == 0x94000000)
         if cur not in (orig, new) and not legacy_leader:
             raise SystemExit("%s @%#x tidak cocok: %#010x" % (what, va, cur))
@@ -457,7 +613,7 @@ def patch(data):
     region = bytes(out[CAVE_OFF:CAVE_OFF + CAVE_SIZE])
     padded = cave + bytes(CAVE_SIZE - len(cave))
     if (region != padded and any(region) and
-            hashlib.sha256(region).hexdigest() != LEGACY_CAVE_SHA256):
+            hashlib.sha256(region).hexdigest() not in LEGACY_CAVE_SHA256):
         raise SystemExit("cave plane-drop terisi asing (terpatch sebagian?)")
     out[CAVE_OFF:CAVE_OFF + CAVE_SIZE] = padded
     return bytes(out), labels
@@ -474,6 +630,9 @@ def emit_java():
          "plane-drop bot follow hook"),
         (RELAY_HOOK_VA - 0x10000, RELAY_HOOK_ORIG, NOP,
          "plane-drop relay onboard (NOP skip physx==3)"),
+        (DROP_HOOK_VA - 0x10000, DROP_HOOK_ORIG,
+         branch_word(DROP_HOOK_VA, labels["drop_follow"]),
+         "plane-drop drop follow hook"),
     ]
     for off, orig, new, what in entries:
         print('            new BytePatch(%#xL, "%s", "%s", "%s"),'

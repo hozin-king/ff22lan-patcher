@@ -14,8 +14,11 @@
  *   - Match-server nav/collider/spawn/loot is proven for Bermuda
  *     (map 1) only; there is no Azores/Purgatory world in
  *     libmatchserver. Map 3 therefore stays experimental: it is
- *     advertised in the BR catalogue (visible/selectable in the
- *     picker) but excluded from the random draw, reported as
+ *     selectable in the client 'Pilih Map' picker once downloaded
+ *     (client-side; the default GameOpeningInfo catalogue carries
+ *     one Bermuda card per BR match mode because per-map entries
+ *     broke the card grid on device, 18 Dec 2026) but excluded
+ *     from the random draw, reported as
  *     unsupported, and never forced — an unsupported-only choice
  *     falls back to Bermuda. It also gets no custom-room create
  *     rule, so a room cannot hand it to the match server either.
@@ -55,14 +58,30 @@ const entry = (mapIds, available) => ({
     catalog.BR_MAPS.filter((m) => m.support === 'proven').map((m) => m.mapId), [1],
     'Bermuda remains the only proven BR map');
 
-  // --- Visible in the catalogue, flagged experimental -----------------
+  // --- Default catalogue: one Bermuda card per BR match mode ---------
+  // (per-map entries squeezed/clipped the client card grid on device;
+  // map 3 choice rides the client picker + map_ids/available_maps.)
   const modes = gameOpening.handler({ region: 'ID', language: 'en' }, ctx)
     .opening_info_list.gameOpeningInfos;
+  assert.strictEqual(modes.length, 6, 'one card per mode by default');
   for (const matchMode of [1, 2]) {
-    const e = modes.find((m) => m.game_mode === 1 && m.match_mode === matchMode && m.map_id === 3);
-    assert(e, `map 3 advertised for BR match_mode ${matchMode}`);
-    assert.strictEqual(e.is_new, true, 'experimental map flagged is_new');
-    assert.strictEqual(e.name, 'Paradise');
+    const br = modes.filter((m) => m.game_mode === 1 && m.match_mode === matchMode);
+    assert.deepStrictEqual(br.map((m) => m.map_id), [1],
+      `BR match_mode ${matchMode}: single Bermuda card, no map-3 duplicate`);
+  }
+  // Explicit opt-in still advertises map 3, flagged experimental.
+  process.env.FF22_BR_MAPS = 'all';
+  try {
+    const all = gameOpening.handler({ region: 'ID', language: 'en' }, ctx)
+      .opening_info_list.gameOpeningInfos;
+    for (const matchMode of [1, 2]) {
+      const e = all.find((m) => m.game_mode === 1 && m.match_mode === matchMode && m.map_id === 3);
+      assert(e, `opt-in: map 3 advertised for BR match_mode ${matchMode}`);
+      assert.strictEqual(e.is_new, true, 'experimental map flagged is_new');
+      assert.strictEqual(e.name, 'Paradise');
+    }
+  } finally {
+    delete process.env.FF22_BR_MAPS;
   }
 
   // --- Excluded from the random draw, reported, never forced ----------
@@ -103,6 +122,6 @@ const entry = (mapIds, available) => ({
 
   console.log('purgatory-map.test.js: ALL PASS');
   console.log('  candidate=map3/Azores/3001 label=Paradise(proven) support=experimental '
-    + 'catalogue=visible draw=excluded+unsupported fallback=1 roomRule=none optIn=FF22_SUPPORTED_MAPS=3');
+    + 'catalogue=bermuda-card-only(opt-in=all) draw=excluded+unsupported fallback=1 roomRule=none optIn=FF22_SUPPORTED_MAPS=3');
   process.exit(0); // matchmaker/bus keep redis-retry timers alive
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -292,3 +292,52 @@ spawn-ground lolos dan idempotent byte-identik di tiap tahap;
 cave lama/korup ditolak. Integrator wajib meregenerasi
 `MatchServerPatches.java` (app-src/integration) dari rantai baru
 sebelum build berikutnya. Belum uji perangkat.
+
+## Portal Training dipulihkan ke versi terbukti (18 Des 2026)
+
+Regresi: portal merah tidak bisa masuk arena lagi sesudah v2.10
+menambahkan 6 situs portal (0x531ce0/0x531ce8/0x531cf0/0x531e50/
+0x531ee0/0x532668) yang mengklaim mengalihkan portal zona sosial
+ke arena. Perbandingan binary: handler portal
+`handleTrainingIntoPortal` (0x531bc0, 1712 byte),
+`handleTrainingQuitZone` (0x532270), `teleportTraining`
+(0x532640), dan `routeMatch` (cmd 330/333 -> IntoPortal,
+321/598 -> QuitZone) di versi lama terbukti (binary asli
+SHA-256 a7c0fd50...e567 dan hasil `MatchServerPatches.java`
+v2.3.0 dari tarball repo lama) identik dengan binary asli;
+satu-satunya diff jalur portal di final rusak adalah 6 situs
+itu. Klaim lama juga salah fakta: tabel `trainingPortals`
+(map.init.6) hanya berisi 1002->zona2 battleZoneSpawns,
+1003->zona4, 1004/1010->zona3, 1005->zona5,
+1011->zona8 trainingRaceSpawns, 1012->zona9 — tidak ada
+portal 1009 dan tidak ada tujuan zona 1, jadi blokir zona 1
+adalah kode mati dan 1009 adalah portal tak dikenal.
+
+Pemulihan persis (bukan reka ulang): 6 situs portal dihapus
+dari `patch_training_br_bot.py` (43 -> 37 situs),
+`TRAIN_SITES` di `cs-patch/patch_cs_bots.py`, dan 4 entri
+`BytePatch` portal di `MatchServerPatches.java`
+(119 -> 115 entri, app-src + integration-work + repo staging).
+Perilaku kembali seperti terbukti: portal terdaftar berperilaku
+asli (1002/fallback 2 masuk arena battle zona 2,
+1004/1010/fallback 3 ke zona 3, dst.), portal sosial
+1/1001/1006 ditolak log "social portal disabled", portal tak
+dikenal (termasuk 1009) ditolak log "unknown portal", dan
+kembali lewat QuitZone cmd 321/598 tidak berubah. Jangan
+tambahkan situs portal lagi tanpa bukti log perangkat.
+
+Bukti: rantai dari binary asli training->CS->behavior->ranked
+pintar (2 situs difficulty direvert)->plane-drop->spawn-ground
+menghasilkan `integration-work/final.so` SHA-256
+12c44559241b380ca085b77e3f2537e9a8ccf5a92be8f7696508e4a856a7b04a;
+diff terhadap final rusak sebelumnya hanya 6 kata portal itu;
+handler portal/QuitZone/teleport/route byte-identik dengan
+binary asli dan v2.3.0; tiap tahap idempotent;
+`MatchServerPatches.java` 115 entri apply ke binary asli dan
+ke final baru sama-sama menghasilkan final baru persis;
+`javac` lolos. Belum uji perangkat: log penentu saat masuk
+portal merah adalah
+`[mm-udp] TRAINING cmd=330/333 portal=1002 -> zone=2 pos=(...)`
+diikuti `cmd=145 TRAINING teleport zone=2 pos=(...)`;
+bila yang muncul "social portal disabled"/"unknown portal",
+ID portal klien bukan 1002 dan harus dilaporkan apa adanya.

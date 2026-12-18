@@ -65,7 +65,9 @@ async function handler(reqObj, ctx) {
     // Match host the client can actually reach (see matchmaker header).
     host: ctx.localAddress || ''
   });
-  matchmaker.enqueue(ctx.account, ctx.gateway, mode);
+  // Awaited so the START_NTF reply cannot overtake the queue write
+  // (a fast cancel would hdel nothing, then the hset resurrects it).
+  await matchmaker.enqueue(ctx.account, ctx.gateway, mode);
   ctx.logger.info(
     `[tcp] MatchmakingStart uid=${ctx.account.uid} game_mode=${mode.game_mode} maps=[${mode.map_ids.join(',')}] ` +
     `available=[${mode.available_maps.join(',')}] match_mode=${mode.match_mode} -> START_NTF`

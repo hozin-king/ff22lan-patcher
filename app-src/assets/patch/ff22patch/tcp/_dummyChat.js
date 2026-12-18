@@ -218,7 +218,19 @@ function recruitForSlot(slot, region) {
   const pool = captains.length ? captains : roster(region);
   const speaker = pool[hash32(Math.imul(slot + 1, 2654435761) ^ 0x9e37) % pool.length];
   const content = RECRUIT_LINES[hash32(slot ^ 0x51ab) % RECRUIT_LINES.length];
-  return { speaker, category: 'recruit', content, groupId: Number(speaker.uid), recruit: true };
+  // A real recruit post (tombol Rekrut) carries extra_info alongside
+  // group_id; dummy posts shipped extra_info='' and the client filed
+  // them as plain world chat, leaving the Rekrut tab empty
+  // ("TIDAK ADA PESAN!") even though the posts were broadcast. Carry
+  // the same recruit payload shape: group + mode + seats, so a client
+  // filtering/parsing extra_info files the post under Rekrut with its
+  // join button. group_mode 3 = QUAD, game_mode 1 = BattleRoyale,
+  // matching the materialised dummy group (ZDummySocialTcp).
+  const extraInfo = JSON.stringify({
+    group_id: Number(speaker.uid), group_mode: 3, game_mode: 1,
+    member_num: 2, max_member_num: 4, recruit: 1
+  });
+  return { speaker, category: 'recruit', content, groupId: Number(speaker.uid), extraInfo, recruit: true };
 }
 
 function ambientForSlot(slot, region) {
@@ -316,12 +328,40 @@ function seedWorldHistory(nowMs = Date.now(), region, env = process.env) {
   for (let i = WORLD_SEED_BACKLOG; i >= 1; i--) {
     const s = slot - i;
     const amb = ambientForSlot(s, region);
+    // Timestamps are compressed into the last ~2.5 minutes instead of the
+    // literal past slots (up to ~9 min old at the 45s cadence): a client
+    // that filters the Rekrut tab / chat list by recency must not file
+    // the whole seeded backlog as stale and show an empty tab. Order and
+    // speaker/line determinism are unchanged; the freshest seeded recruit
+    // post is at most ~36s old.
     recordWorldMessage(buildTextMsg(amb.speaker, amb.content, {
-      nowMs: slotDueMs(s, ivl), groupId: amb.groupId || 0
+      nowMs: nowMs - i * 12000, groupId: amb.groupId || 0, extraInfo: amb.extraInfo || ''
     }));
     seeded += 1;
   }
   return seeded;
+}
+
+// A joiner must always see at least one FRESH recruit post: the Rekrut
+// tab is the first thing players check and an all-stale backlog reads as
+// "Rekrut kosong" even when global chat itself works. If no recruit post
+// (group_id != 0) exists in history from the last 3 minutes, record one
+// now (rotating dummy captain, joinable group_id) so the replay below
+// carries it; ambient recruit slots keep it alive for everyone after.
+const RECRUIT_FRESH_MS = 180000;
+function ensureFreshRecruit(nowMs = Date.now(), region, env = process.env) {
+  if (!chatEnabled(env)) return null;
+  const fresh = worldHistoryStore.some((m) => Number(m.group_id) !== 0
+    && nowMs - Number(m.send_at || 0) * 1000 <= RECRUIT_FRESH_MS);
+  if (fresh) return null;
+  const slot = slotForTime(nowMs, intervalMs(env));
+  // Nearest recruit slot at/after now keeps speaker/line deterministic.
+  let s = slot;
+  while (!isRecruitSlot(s)) s += 1;
+  const amb = recruitForSlot(s, region);
+  return recordWorldMessage(buildTextMsg(amb.speaker, amb.content, {
+    nowMs, groupId: amb.groupId || 0, extraInfo: amb.extraInfo || ''
+  }));
 }
 
 function clearWorldHistory() {
@@ -338,6 +378,7 @@ function clearWorldHistory() {
 function replayWorldHistory(gateway, entry, opts = {}) {
   if (!gateway || !entry || typeof gateway.notifyEntry !== 'function') return 0;
   seedWorldHistory(opts.nowMs || Date.now(), entry.account && entry.account.region, opts.env);
+  ensureFreshRecruit(opts.nowMs || Date.now(), entry.account && entry.account.region, opts.env);
   const channelId = Number(entry.worldChannelId) || DEFAULT_WORLD_CHANNEL_ID;
   const lang = entry.worldLang || 'id';
   let sent = 0;
@@ -365,13 +406,26 @@ function entryRank(entry, isChat) {
   return 1;
 }
 
+// Tie-break inside one rank: the most recently active socket wins. A
+// reconnected client leaves its old chat socket half-open; first-seen
+// used to win forever, so echo/ambient went to the dead socket and the
+// live chat UI stayed empty even though the server "sent" everything.
+function entryFreshness(entry) {
+  return Math.max(Number(entry && entry.chatViaAt) || 0,
+    Number(entry && entry.lastSeen) || 0);
+}
+
 function pickEntry(gateway, uid) {
   let best = null;
   let bestRank = 0;
+  let bestFresh = -1;
   const consider = (entry, isChat) => {
     if (!entry || !entry.account || Number(entry.account.uid) !== Number(uid)) return;
     const rank = entryRank(entry, isChat);
-    if (rank > bestRank) { best = entry; bestRank = rank; }
+    const fresh = entryFreshness(entry);
+    if (rank > bestRank || (rank === bestRank && fresh > bestFresh)) {
+      best = entry; bestRank = rank; bestFresh = fresh;
+    }
   };
   if (gateway && gateway.sessions) for (const entry of gateway.sessions.values()) consider(entry, false);
   if (gateway && gateway.chatSessions) for (const entry of gateway.chatSessions.values()) consider(entry, true);
@@ -380,14 +434,28 @@ function pickEntry(gateway, uid) {
 
 function broadcastViaGateway(gateway, msg) {
   if (!gateway) return 0;
+  // Recruit posts (group_id != 0) are delivered even to a session that
+  // sent LEAVE_CHANNEL for the world channel: switching from the World
+  // tab to the Rekrut tab is exactly when the client may leave world,
+  // and skipping the chatVia socket then diverted every recruit post
+  // to the notification socket, which the chat UI does not read — the
+  // Rekrut tab stayed empty while the server logged successful sends.
+  // Plain world chatter still honours LEAVE. Rank still prefers the
+  // chatVia socket, so the post lands where the chat UI listens.
+  const isRecruitMsg = Number(msg && msg.group_id) !== 0;
   const byUid = new Map();
   const consider = (entry, isChat) => {
-    if (!entry || !entry.account || entry.worldChat === false) return;
+    if (!entry || !entry.account) return;
+    if (entry.worldChat === false && !isRecruitMsg) return;
     const uid = Number(entry.account.uid);
     if (!uid || dummy.isDummyPlayerId(uid)) return; // never to a dummy (none connect anyway)
     const rank = entryRank(entry, isChat);
+    const fresh = entryFreshness(entry);
     const prev = byUid.get(uid);
-    if (!prev || rank > prev.rank) byUid.set(uid, { entry, rank });
+    if (!prev || rank > prev.rank
+      || (rank === prev.rank && fresh > prev.fresh)) {
+      byUid.set(uid, { entry, rank, fresh });
+    }
   };
   if (gateway.sessions) for (const entry of gateway.sessions.values()) consider(entry, false);
   if (gateway.chatSessions) for (const entry of gateway.chatSessions.values()) consider(entry, true);
@@ -542,9 +610,9 @@ function createDummyChat(deps = {}) {
     const slot = slotForTime(t, ivl);
     if (slot === lastSlotSent || t < slotDueMs(slot, ivl)) return 0;
     lastSlotSent = slot; // mark even if nobody is online: never burst-catch-up
-    const { speaker, category, content, groupId } = ambientForSlot(slot);
+    const { speaker, category, content, groupId, extraInfo } = ambientForSlot(slot);
     const msg = buildTextMsg(speaker, content, {
-      nowMs: t, channelId: state.channelId, lang: state.lang, groupId: groupId || 0
+      nowMs: t, channelId: state.channelId, lang: state.lang, groupId: groupId || 0, extraInfo: extraInfo || ''
     });
     const sent = broadcast(msg) || 0;
     if (sent > 0) {
@@ -567,12 +635,12 @@ function createDummyChat(deps = {}) {
     lastJoinBurstByUid.set(Number(account.uid), t);
     lastAmbientAt = t; // reserve the slot so joins cannot farm bursts
     const slot = slotForTime(t, intervalMs(env));
-    const { speaker, category, content, groupId } = ambientForSlot(slot + 7919, account.region);
+    const { speaker, category, content, groupId, extraInfo } = ambientForSlot(slot + 7919, account.region);
     const delay = 2000 + (hash32(slot ^ Number(account.uid)) % 3000); // 2–5s
     const handle = setTimeoutFn(() => {
       if (!chatEnabled(env)) return;
       const msg = buildTextMsg(speaker, content, {
-        nowMs: now(), channelId: state.channelId, lang: state.lang, groupId: groupId || 0
+        nowMs: now(), channelId: state.channelId, lang: state.lang, groupId: groupId || 0, extraInfo: extraInfo || ''
       });
       const sent = broadcast(msg) || 0;
       if (sent > 0) {
@@ -656,6 +724,7 @@ module.exports = {
   recordWorldMessage,
   worldHistory,
   seedWorldHistory,
+  ensureFreshRecruit,
   clearWorldHistory,
   replayWorldHistory,
   pickEntry,

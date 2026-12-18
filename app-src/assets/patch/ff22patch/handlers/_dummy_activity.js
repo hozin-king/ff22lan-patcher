@@ -231,10 +231,10 @@ function groupMemberInfo(acc, mapIds) {
     banner_id: sel.banner_id || 0,
     head_pic: sel.head_pic || 0,
     role: 0,
-    shows: [],
+    shows: Array.isArray(sel.shows) ? [...sel.shows] : [],
     available_maps: Array.isArray(mapIds) && mapIds.length ? mapIds : [1],
-    cs_rank: 1,
-    cs_ranking_points: 0,
+    cs_rank: acc.cs_rank || 1,
+    cs_ranking_points: acc.cs_ranking_points || 0,
     using_version: 0,
     is_emulator: false
   };
@@ -427,7 +427,9 @@ function dummyMails(account, nowMs = Date.now()) {
   const inviter = invite ? dummy.dummyAccountById(invite.dummy_id, account.region) : null;
   const defs = [
     {
-      slot: 1, at: day * 86400 + 3600,
+      // Never in the future: early UTC hours would otherwise hide this
+      // mail until 01:00 UTC (08:00 WIB) on the client.
+      slot: 1, at: Math.min(day * 86400 + 3600, Math.floor(nowMs / 1000) - 3600),
       title: 'Selamat datang di FF22 LAN',
       content: 'Server LAN aktif dan lobby lagi ramai. Teman-teman di lobby memberi like, ' +
         'mengirim permintaan teman, dan mengajak mabar secara berkala. Selamat bermain!',
@@ -538,7 +540,7 @@ function marqueeLines(account, nowMs = Date.now()) {
 // carries the room_type of the tab it belongs to, and mergeRoomList
 // applies the same room_type/tab/game_modes filters the client asks for.
 // ---------------------------------------------------------------------------
-const ROOM_TYPE = Object.freeze({ CASUAL: 1, LEAGUE: 2, WEREWOLVES: 7, RUSHING_PETS: 9 });
+const ROOM_TYPE = Object.freeze({ CASUAL: 1, LEAGUE: 2, WEREWOLVES: 7, WORKSHOP: 8, RUSHING_PETS: 9 });
 // RoomListReq.room_tab_type (tcp.ERoom.TabType) -> room_types shown there.
 const TAB_ROOM_TYPES = Object.freeze({
   1: [1],        // NORMAL (Casual)
@@ -556,6 +558,7 @@ const ROOM_SPECS = Object.freeze([
   { name: 'Training Ground Santai', map_id: 7, game_mode: 23, group_mode: 3, room_type: 1, max_member_num: 8, base_members: 3, base_spectators: 0 },
   { name: 'Lone Wolf 1v1', map_id: 11, game_mode: 43, group_mode: 0, room_type: 1, max_member_num: 4, base_members: 2, base_spectators: 1 },
   { name: 'Room Anak Jambi', map_id: 1, game_mode: 15, group_mode: 3, room_type: 1, max_member_num: 8, base_members: 6, base_spectators: 1 },
+  { name: 'BR Malam Santai', map_id: 1, game_mode: 1, group_mode: 3, room_type: 1, max_member_num: 8, base_members: 4, base_spectators: 1 },
   // --- League (room_type 2) -------------------------------------------------
   { name: 'BR Push Rank', map_id: 1, game_mode: 1, group_mode: 3, room_type: 2, max_member_num: 8, base_members: 6, base_spectators: 1 },
   { name: 'CS League Seru', map_id: 1, game_mode: 15, group_mode: 3, room_type: 2, max_member_num: 8, base_members: 6, base_spectators: 1 },
@@ -567,7 +570,10 @@ const ROOM_SPECS = Object.freeze([
   { name: 'Pet Mania Rame', map_id: 8, game_mode: 37, group_mode: 3, room_type: 7, max_member_num: 8, base_members: 6, base_spectators: 0 },
   // --- Pet Rumble / Rushing Pets (room_type 9, map 12, mode 44) -------------
   { name: 'Pet Rumble Santai', map_id: 12, game_mode: 44, group_mode: 3, room_type: 9, max_member_num: 8, base_members: 4, base_spectators: 1 },
-  { name: 'Pet Rumble Rame', map_id: 12, game_mode: 44, group_mode: 3, room_type: 9, max_member_num: 8, base_members: 6, base_spectators: 0 }
+  { name: 'Pet Rumble Rame', map_id: 12, game_mode: 44, group_mode: 3, room_type: 9, max_member_num: 8, base_members: 6, base_spectators: 0 },
+  // --- Workshop (room_type 8; tab 4 was empty) ------------------------------
+  { name: 'Workshop CS Kreasi', map_id: 1, game_mode: 15, group_mode: 3, room_type: 8, max_member_num: 8, base_members: 4, base_spectators: 1 },
+  { name: 'Workshop BR Kreasi', map_id: 1, game_mode: 1, group_mode: 3, room_type: 8, max_member_num: 8, base_members: 5, base_spectators: 0 }
 ]);
 const MAX_SPECTATORS = 4;
 

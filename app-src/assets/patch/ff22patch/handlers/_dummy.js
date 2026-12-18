@@ -149,8 +149,142 @@ function honorNow(clan, clanIndex, base, salt = 0, nowMs = Date.now()) {
   return base + (activityHash(clanIdAt(clanIndex) ^ salt, activityBucket(nowMs)) % 2400);
 }
 
-const HEAD_PICS = [902000011, 902000003, 902000069, 902000129];
-const BANNERS = [901000036, 900000014, 901000095, 901000111];
+// ---------------------------------------------------------------------------
+// Bot cosmetics. EVERY id below was verified against the server data:
+//  - bundles/clothes: config/exchange_store.json (named bundles) +
+//    config/bundle_rewards.json (exact clothes) + config/items.json;
+//  - avatars/skills: src/db/avatars.js catalogue (skill = innate level 6);
+//  - head_pic/banner: heroic pairs from src/db/rank.js;
+//  - emotes: protocol/CollectionEmote.csv (EP/gacha) + Dragon Fist /
+//    Evil Dragon / Thunder from exchange_store + db/level milestones;
+//  - weapon shows: Evo level 7 chains (handlers/_evo.js) and named
+//    rank-token skins from exchange_store.json;
+//  - shows categories by CollectionSubType (protocol/protos/COW.proto):
+//    903 loot box, 904 backpack, 905 parachute, 906 skyboard,
+//    908 vehicle skin, 910 pin, 911 flight, 912 group anim, 913 music.
+//    Backpack/vehicle ids are the named exchange-store ones
+//    (Ironthrasher/Beaston, Monster Truck - Imprinted Trap); the rest are
+//    the highest-suffix ids of their category present in items.json.
+//  - pets/pet skins: store_catalog.json pets (499 gems) + matching
+//    131... skin ids present in items.json. Pet skill ids are NOT
+//    invented (no proven catalogue), so skills stay empty.
+// ---------------------------------------------------------------------------
+const DUMMY_AVATARS = [ // [avatar_id, innate skill_id, skin_color]
+  [102000015, 2206, 5], [102000024, 3806, 5], [102000011, 1206, 5],
+  [101000013, 1906, 5], [102000022, 3406, 5], [102000025, 4006, 5],
+  [102000031, 4706, 5], [102000023, 3606, 5], [101000022, 4406, 5],
+  [101000017, 2606, 5], [101000019, 3106, 5], [101000023, 4806, 5],
+  [102000012, 1506, 5], [101000006, 206, 5], [101000011, 1406, 5],
+  [102000021, 3306, 5], [102000028, 4306, 5], [102000029, 4506, 5],
+  [102000032, 4906, 5], [102000033, 5006, 5]
+];
+const DUMMY_BUNDLES = [ // [bundle_id, clothes...] roster order
+  [710031007, 203001251, 204000883, 205000806, 211001200, 211001241], // Hiphop Gaze
+  [710031008, 203001252, 204000884, 205000807, 211001201, 211001242], // Iced Glare
+  [710000836, 203000952, 204000637, 205000577, 211000781, 211000815], // Toxic-Lime Python
+  [710032023, 203001338, 204000954, 205000871, 211001295, 211001331, 214000133], // Vampire Malevolence
+  [710031010, 203001254, 204000886, 205000809, 211001203, 211001243], // Silent Scrutiny
+  [710000833, 203000941, 204000632, 205000572, 211000777, 211000808], // Deadly Glares
+  [710032022, 203001339, 204000955, 205000872, 211001296, 211001332, 214000134], // Vampire Mischief
+  [710000832, 203000958, 204000643, 205000583, 211000786, 211000824], // Rapper Overlord
+  [710000823, 203000924, 204000615, 205000555, 211000793, 214000045], // Midnight Gangster
+  [710000819, 203000927, 204000618, 205000558, 211000765, 211000796], // Rosy Smile
+  [710000588, 211000515, 203000716, 204000454, 205000402], // Surgeon Bloodlust
+  [710000794, 203000915, 204000606, 205000547, 211000712], // Blue Blaster
+  [710000793, 203000903, 204000596, 205000539, 211000741], // Fearless Warrior
+  [710000244, 211000167, 211000168, 203000368, 204000208, 205000173], // Arctic Blue
+  [710000306, 211000230, 203000449, 204000257, 205000215], // Bandit
+  [710000792, 203000904, 204000597, 205000540, 211000707, 211000742], // Sweet Asylum
+  [710032029, 203001340, 204000956, 205000873, 211001297, 211001333], // Dawnlit Hitman
+  [710032028, 203001341, 204000957, 205000874, 211001298, 211001334], // Dusklit Slayer
+  [710032027, 203001332, 204000948, 205000865, 211001289, 211001326], // Ferocious Gunman
+  [710000785, 203000884, 204000582, 205000525, 211000699, 211000728] // Iron Fortress
+];
+const DUMMY_RANK_PAIRS = [ // [banner_id, head_pic] heroic, src/db/rank.js
+  [901000307, 902000333], [901000293, 902000317], [901000266, 902000292],
+  [901000249, 902000273], [901000232, 902000238], [901000209, 902000218],
+  [901000187, 902000218], [901000163, 902000181], [901000144, 902000181],
+  [901000125, 902000129], [901000115, 902000129], [901000099, 902000069]
+];
+const DUMMY_EMOTES = [
+  909000015, 909000063, 909000085, 909000002, 909000005, 909000031,
+  909000040, 909000042, 909000043, 909000048, 909000054, 909000057,
+  909000062, 909000070, 909000082, 909000084, 909000092, 909000097,
+  909000131, 909000014
+];
+const DUMMY_WEAPON_SHOWS = [ // Evo level 7 + named rank-token skins
+  907192407, 907192507, 907192607, 907192707, 907192807, 907192907,
+  907193007, 907193107, 907102633, 907102731, 907102730, 907102632,
+  907102520, 907102521, 907103219, 907103220, 907102001, 907102002,
+  907102003, 907102016
+];
+const DUMMY_SHOWS_COMMON = [
+  904031003, 908031003, 905047002, 906047006, 903047010, 910045001,
+  911004701, 912047002, 913047011
+];
+const DUMMY_PASSIVES = [ // [source avatar_id, skill_id] catalogue passives
+  [101000006, 206], [102000012, 1506], [101000011, 1406], [101000012, 1706],
+  [102000013, 1806], [102000014, 2006], [101000014, 2106], [101000018, 2806],
+  [102000019, 3006], [101000020, 3506], [102000021, 3306], [102000026, 4106],
+  [102000028, 4306], [102000029, 4506], [102000030, 4606], [102000032, 4906],
+  [102000033, 5006], [102000034, 5306], [102000016, 2306], [101000016, 2406],
+  [102000017, 2706], [102000018, 2906]
+];
+const DUMMY_PETS = [ // [pet_id, skin_id, display name]
+  [1300000101, 1310000103, 'Garuda'], [1300000119, 1310000121, 'Sinta'],
+  [1300000118, 1310000122, 'Bima'], [1300000117, 1310000123, 'Putri'],
+  [1300000115, 1310000115, 'Galih'], [1300000114, 1310000114, 'Dewi'],
+  [1300000113, 1310000113, 'Fajar'], [1300000112, 1310000112, 'Laras'],
+  [1300000091, 1310000095, 'Intan'], [1300000081, 1310000083, 'Bagus'],
+  [1300000061, 1310000064, 'Andi'], [1300000051, 1310000054, 'Rina'],
+  [1300000041, 1310000044, 'Yoga'], [1300000031, 1310000034, 'Maya'],
+  [1300000021, 1310000024, 'Dimas'], [1300000011, 1310000013, 'Tania'],
+  [1300000001, 1310000003, 'Rizki'], [1300000111, 1310000111, 'Nadia'],
+  [1300000116, 1310000124, 'Sari'], [1300000120, 1310000125, 'Eko']
+];
+// Cumulative min-exp for levels 40..68 (src/db/level.js LEVEL_MIN_EXP),
+// so dummy exp agrees with dummy level instead of sitting at 0.
+const DUMMY_LEVEL_MIN_EXP = {
+  40: 108092, 43: 147472, 45: 179126, 46: 196572, 47: 215368, 48: 235516,
+  49: 257010, 50: 279860, 51: 304056, 52: 348318, 53: 394982, 54: 444044,
+  55: 495508, 56: 549364, 57: 633756, 59: 813336, 60: 908522,
+  62: 1180352, 64: 1476184, 68: 2281242
+};
+
+// BR_RANK_TIERS min-points from src/db/rank.js (rank 19 = Heroic >= 3200).
+const DUMMY_RANK_MIN_POINTS = [0, 1100, 1200, 1300, 1400, 1500, 1600, 1725,
+  1850, 1975, 2100, 2225, 2350, 2475, 2600, 2750, 2900, 3050, 3200];
+function dummyRankFromPoints(points) {
+  let rank = 1;
+  DUMMY_RANK_MIN_POINTS.forEach((min, i) => { if (points >= min) rank = i + 1; });
+  return rank;
+}
+
+function dummyCosmetics(rosterIndex) {
+  const i = ((rosterIndex % 20) + 20) % 20;
+  const [avatarId, innateSkill, skinColor] = DUMMY_AVATARS[i];
+  const [bundleId, ...clothes] = DUMMY_BUNDLES[i];
+  const [bannerId, headPic] = DUMMY_RANK_PAIRS[i % DUMMY_RANK_PAIRS.length];
+  const emotes = [0, 1, 2, 3].map((slot) => ({
+    slot_id: slot,
+    emote_id: DUMMY_EMOTES[(i * 4 + slot) % DUMMY_EMOTES.length]
+  }));
+  const weaponShow = DUMMY_WEAPON_SHOWS[i % DUMMY_WEAPON_SHOWS.length];
+  const shows = [weaponShow, ...DUMMY_SHOWS_COMMON];
+  if (i % 2 === 1) shows[1] = 904031004; // Beaston Backpack alternate
+  const passives = [0, 1, 2].map((k) => {
+    let p = DUMMY_PASSIVES[(i * 3 + k) % DUMMY_PASSIVES.length];
+    if (p[1] === innateSkill) {
+      p = DUMMY_PASSIVES[(i * 3 + k + 7) % DUMMY_PASSIVES.length];
+    }
+    return p;
+  });
+  const [petId, petSkinId, petName] = DUMMY_PETS[i];
+  return {
+    avatarId, innateSkill, skinColor, bundleId, clothes, bannerId, headPic,
+    emotes, weaponShow, shows, passives, petId, petSkinId, petName
+  };
+}
 
 /** Fresh account document for one dummy player (never shared/mutated). */
 function buildDummyAccount(clanIndex, memberIndex, region) {
@@ -163,6 +297,16 @@ function buildDummyAccount(clanIndex, memberIndex, region) {
   const isOnline = onlineNow(uid, nowMs);
   const lastLoginMs = isOnline ? nowMs : nowMs - (1 + (activityHash(uid, activityBucket(nowMs)) % 20)) * 3600 * 1000;
   const memberIds = clan.members.map((_, i) => playerIdAt(clanIndex, i));
+  const cos = dummyCosmetics(clanIndex * 5 + memberIndex);
+  const skillSlots = new Array(16).fill(0);
+  skillSlots[0] = cos.innateSkill;
+  cos.passives.forEach(([, skillId], k) => { skillSlots[k + 1] = skillId; });
+  const ownedIds = [...new Set([
+    cos.avatarId, cos.bundleId, ...cos.clothes, cos.bannerId, cos.headPic,
+    ...cos.emotes.map((e) => e.emote_id), ...cos.shows,
+    ...cos.passives.map(([avatarId]) => avatarId),
+    cos.petId, cos.petSkinId
+  ])];
   return {
     uid,
     account_id: uid,
@@ -174,9 +318,12 @@ function buildDummyAccount(clanIndex, memberIndex, region) {
     region: region || 'ME',
     language: 1,
     level: spec.level,
-    exp: 0,
-    rank: 1, // recomputed from ranking_points by normalizeAccountRank
-    max_rank: 1,
+    exp: (DUMMY_LEVEL_MIN_EXP[spec.level] || 0) + (uid % 997),
+    rank: dummyRankFromPoints(pointsNow(spec, uid, nowMs)),
+    max_rank: dummyRankFromPoints(pointsNow(spec, uid, nowMs)),
+    cs_rank: dummyRankFromPoints(pointsNow(spec, uid, nowMs)),
+    cs_max_rank: dummyRankFromPoints(pointsNow(spec, uid, nowMs)),
+    cs_ranking_points: pointsNow(spec, uid, nowMs),
     ranking_points: pointsNow(spec, uid, nowMs),
     max_ranking_points: pointsNow(spec, uid, nowMs),
     show_rank: true,
@@ -203,27 +350,66 @@ function buildDummyAccount(clanIndex, memberIndex, region) {
     ep_badge_count: spec.badges,
     ep_badge_id: 1001000021,
     selected_items: {
-      avatar_id: 101000001,
-      skin_color: 38,
-      clothes: [],
-      banner_id: BANNERS[(clanIndex + memberIndex) % BANNERS.length],
-      head_pic: HEAD_PICS[(clanIndex * 3 + memberIndex) % HEAD_PICS.length],
+      avatar_id: cos.avatarId,
+      skin_color: cos.skinColor,
+      clothes: [...cos.clothes],
+      banner_id: cos.bannerId,
+      head_pic: cos.headPic,
       loadouts: [],
-      slots: new Array(16).fill(0),
-      shows: [],
-      emotes: { emotes: [] }
+      slots: skillSlots,
+      shows: [...cos.shows],
+      emotes: { emotes: cos.emotes.map((e) => ({ ...e })) },
+      pve_primary_weapon_skin: cos.weaponShow,
+      pin_id: 910045001,
+      game_bag_show: cos.shows[1]
     },
     profile: {
-      profiles: [{
-        avatar_id: 101000001,
-        unlocked_level: 1,
-        skin_color: 38,
-        clothes: [],
-        equiped_skills: [],
-        is_selected: true
-      }]
+      profiles: [
+        {
+          avatar_id: cos.avatarId,
+          unlocked_level: 8,
+          skin_color: cos.skinColor,
+          clothes: [...cos.clothes],
+          equiped_skills: [
+            { slot_id: 0, skill_id: cos.innateSkill },
+            ...cos.passives.map(([, skillId], k) => ({
+              slot_id: k + 1, skill_id: skillId
+            }))
+          ],
+          is_selected: true
+        },
+        // Passive-skill source characters are owned too, so
+        // normalizeAccountLoadout keeps slots 1..3 instead of dropping
+        // skills it cannot prove ownership of.
+        ...cos.passives.map(([avatarId, skillId]) => ({
+          avatar_id: avatarId,
+          unlocked_level: 6,
+          skin_color: 5,
+          clothes: [],
+          equiped_skills: [{ slot_id: 0, skill_id: skillId }],
+          is_selected: false
+        }))
+      ]
     },
-    backpack: { items: [] },
+    backpack: {
+      items: ownedIds.map((id) => ({ id, cnt: 1, expire_time: 0 }))
+    },
+    selected_pet_id: cos.petId,
+    pet_state: {
+      selected_pet_id: cos.petId,
+      pets: {
+        [String(cos.petId)]: {
+          id: cos.petId,
+          name: cos.petName,
+          level: 7,
+          exp: 0,
+          skin_id: cos.petSkinId,
+          actions: [],
+          skills: [],
+          selected_skill_id: 0
+        }
+      }
+    },
     friends: [],
     virtual_friends: [],
     requests: [],
@@ -442,5 +628,7 @@ module.exports = {
   // scheduler (src/tcp/_dummyChat.js) so speaker choice can be a pure
   // function of the scheduled slot time.
   onlineNow,
-  activityBucket
+  activityBucket,
+  dummyCosmetics,
+  dummyRankFromPoints
 };

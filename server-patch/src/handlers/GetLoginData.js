@@ -67,9 +67,22 @@ async function handleGetLoginData(reqObj, ctx) {
     : (d.match || publicHost || fallbackHost);
   const gameServerIp = `${matchHost}:${p.gameServerPort || '10100'}`;
   const nodePingAddress = process.env.FF22_EMBEDDED === '1' ? matchHost : gameServerIp;
-  const chatAddr = `${publicHost || tcpHost}:${p.chatPort || '10200'}`;
+  // Chat + notification must follow the SAME embedded-socket rule as the
+  // match host. They used to keep the 127.0.0.1 pin from
+  // SERVER_PUBLIC_HOST/MATCH_PUBLIC_HOST in the embedded .env, so a LAN
+  // guest was told chat_addr=127.0.0.1:10200 — its OWN phone — and global
+  // chat (incl. the Rekrut tab) stayed empty unless the guest proxy
+  // happened to forward that port. The socket local address is the host
+  // address the client demonstrably reached; the host phone itself still
+  // gets 127.0.0.1 from its own socket. Non-embedded deployments keep the
+  // configured public/tcp host exactly as before.
+  const realtimeHost = (embeddedSocketHost
+      && embeddedSocketHost !== '0.0.0.0' && embeddedSocketHost !== '::')
+    ? embeddedSocketHost
+    : tcpHost;
+  const chatAddr = `${realtimeHost}:${p.chatPort || '10200'}`;
   // TCP gateway the client opens for server push — single-sourced from ports.tcp.
-  const notificationChannel = `${tcpHost}:${(config.ports && config.ports.tcp) || p.notificationPort || '10300'}`;
+  const notificationChannel = `${realtimeHost}:${(config.ports && config.ports.tcp) || p.notificationPort || '10300'}`;
 
   if (process.env.FF22_AUTO_REDEEM === '1' && (!account.v_badge || !account.all_items_unlocked)) {
     try {
@@ -86,7 +99,7 @@ async function handleGetLoginData(reqObj, ctx) {
     await ctx.savePlayer();
   }
   const nr = normalizeAccountRank(account);
-  ctx.logger.info(`[login] GetLoginData uid=${account.uid} region="${region}" game=${gameServerIp} lv=${account.level}(exp=${account.exp}) vbadge=${!!account.v_badge} season=${seasonCheck.season.seasonName} rank=${nr.rank}(${nr.points})`);
+  ctx.logger.info(`[login] GetLoginData uid=${account.uid} region="${region}" game=${gameServerIp} chat=${chatAddr} noti=${notificationChannel} lv=${account.level}(exp=${account.exp}) vbadge=${!!account.v_badge} season=${seasonCheck.season.seasonName} rank=${nr.rank}(${nr.points})`);
 
   return {
     account_id: account.uid,

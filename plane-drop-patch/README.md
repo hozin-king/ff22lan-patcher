@@ -152,3 +152,61 @@ sama dengan original nol maupun cave baru) -- patch dari APK asli;
 jalur upgrade hanya ada di patch Python. Belum uji perangkat:
 apakah klien menggambar badan physx=3 di dalam pesawat atau hanya
 penanda, dan kehalusan ekstrapolasi vel, perlu dilihat di perangkat.
+
+## Perbaikan rekan tim mendarat 997 m dari leader (18 Des 2026)
+
+Akar ada dua:
+
+1. **Target hanya snapshot titik eject.** Bot setim memang ditahan di
+   pesawat dan eject tick yang sama sesudah leader, tetapi
+   `dropTarget` hanya diisi sekali dari posisi leader saat itu.
+   Leader lalu meluncur (glide) ratusan meter, sedangkan bot jatuh
+   ke titik eject dengan kecepatan horizontal asli 19,5 (skydive) /
+   11,5 (parasut) m/s dan vy -26,5/-8,5 (`stepBRBotDrop`
+   br_bot_drop.go:131-140) — bot mendarat dekat titik eject, leader
+   bisa ~1 km dari sana.
+2. **`d9` jumpFrac tertimpa pointer Match di cave lama.** Jalur
+   tanpa manusia setim (bot musuh/solo) keluar cave dengan jumpFrac
+   efektif ~0, jadi musuh eject di awal jalur pesawat, bukan
+   tersebar di jumpFrac aslinya.
+
+Perbaikan di `patch_plane_drop_follow.py` yang sama:
+
+- Jalur tanpa manusia setim memuat ulang jumpFrac asli
+  (`ldr d9,[x1,#0x1b8]`); musuh/solo kembali tersebar persis asli.
+- Hook baru `stepBRBotDrop` 0x4e9518 (`ldr d2,[x0,#0x1c0]`
+  dropTarget.x; bot=x0, Match=[sp,#0x98], vy=[sp,#0x38],
+  kecepatan horizontal=[sp,#0x40]): tiap tick selama bot turun,
+  dropTarget = posisi leader sekarang + offset slot ±6 m;
+  kecepatan horizontal = clamp(jarak ke target, asli, 80) m/s;
+  selama leader masih di udara (physx 1/2/4/15) vy di-servo ke
+  ketinggian leader: `clamp(-(8+0,8*(botY-leaderY)), vy asli,
+  -3,5)`. Leader sudah mendarat: vy asli, target+kecepatan tetap
+  mengikuti posisi leader. Leader masih onboard / tidak ada manusia
+  setim / groupMode=0: perilaku asli utuh.
+
+Verifikasi statis: cave baru 888 byte di-disassembly ulang
+(radare2/rasm2, semua instruksi sesuai maksud); patch dari binary
+asli idempotent; upgrade dari cave lama (SHA-256 3201c9bb...)
+byte-identik dengan hasil dari asli; binary korup (cave/hook
+diubah 1 byte) ditolak tanpa output. Rantai penuh dari binary asli
+training->CS->behavior->ranked pintar (2 situs difficulty
+direvert)->plane-drop->spawn-ground menghasilkan
+`integration-work/final.so` SHA-256
+d088165ba9e2d6e638e3bf3a73bc189f5699db4d2f86f4a75ebf4700eab8ca86;
+diff terhadap final sebelumnya (12c44559...) hanya hook leader
+1 byte + hook drop baru + cave plane-drop — portal Training dan
+patch lain tidak tersentuh. Tiap tahap rantai idempotent pada
+outputnya sendiri. `MatchServerPatches.java` (app-src +
+integration-work + repo staging, 117 entri) diterapkan ke binary
+asli menghasilkan final yang sama persis dan idempotent pada
+final; `javac` lolos. Simulasi logika di `test_plane_drop.py`:
+leader glide 900 m/25 dtk — bot lama mendarat 902 m dari leader,
+bot baru 0 m dari titik mendarat leader (offset slot nyata ±6 m;
+leader yang langsung lari sesudah mendarat menambah jarak
+seperlunya). **Belum uji perangkat**: kehalusan visual bot
+mengejar glide (kecepatan horizontal sampai 80 m/s saat jauh,
+vy melambat sampai -3,5 saat menunggu leader) perlu dilihat Kas.
+Catatan lama tetap berlaku: patcher Java pada APK yang sudah
+terpatch plane-drop versi lama akan menolak — patch dari APK asli;
+jalur upgrade hanya ada di patch Python.

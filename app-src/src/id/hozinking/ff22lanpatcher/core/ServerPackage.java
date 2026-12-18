@@ -86,19 +86,22 @@ public final class ServerPackage {
     /** Manifest cache lama yang delta di bawah bisa diterapkan padanya. */
     public static final String BASE_MANIFEST_SHA256 =
             "42c673dc8bc98d672dbf7ecb3eecd86e97ab2ca13090b0ed95de57d8db0aa2c8";
+    /** Generasi cache sesudah delta-v1; delta kumulatif juga berlaku padanya. */
+    public static final String ALT_BASE_MANIFEST_SHA256 =
+            "ee70f27e72d8db4f08ec0a921d6662fb753cd5211ef2a983149fe5f5aa5fae79";
     /** Manifest hasil akhir yang harus dipakai patch. */
     public static final String TARGET_MANIFEST_SHA256 =
-            "ee70f27e72d8db4f08ec0a921d6662fb753cd5211ef2a983149fe5f5aa5fae79";
+            "71e7ceacd1c5ac483b119e58a3900514e072bd6d449fcb1e56fbb5f206a1b042";
 
-    // --- Paket delta kecil (tag delta-v1, dari basis server-v3) -------
-    // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v1
-    // (16 berkas overlay berubah/baru; terbitkan delta SEBELUM patcher ini).
+    // --- Paket delta kecil (tag delta-v2, kumulatif dari basis server-v3) ---
+    // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v2
+    // --also-base <target delta-v1> (41 berkas overlay; terbitkan SEBELUM patcher).
     public static final String DELTA_DOWNLOAD_URL =
             "https://github.com/hozin-king/ff22lan-patcher/releases/download/"
-                    + "delta-v1/ff22server-delta.zip";
-    public static final long DELTA_EXPECTED_SIZE = 27284L;
+                    + "delta-v2/ff22server-delta.zip";
+    public static final long DELTA_EXPECTED_SIZE = 152668L;
     public static final String DELTA_EXPECTED_SHA256 =
-            "1db319dca6bee211cea1d01661fc1b08a8f87e615e35fd6decb09dcdaf4a5593";
+            "32895ee3b03c6f5557a7cc81004966bd20553141bfd549c8b9ac0e9754e4efcb";
     /**
      * True hanya bila server generasi basis tidak kompatibel dengan
      * patcher ini (mis. protokol berubah): delta gagal = Patch berhenti
@@ -126,6 +129,7 @@ public final class ServerPackage {
         String fullSha256;
         String fullManifestSha256;
         String baseManifestSha256;
+        String altBaseManifestSha256;
         String targetManifestSha256;
         String deltaUrl;
         long deltaSize;
@@ -144,6 +148,7 @@ public final class ServerPackage {
         c.fullSha256 = EXPECTED_SHA256;
         c.fullManifestSha256 = FULL_MANIFEST_SHA256;
         c.baseManifestSha256 = BASE_MANIFEST_SHA256;
+        c.altBaseManifestSha256 = ALT_BASE_MANIFEST_SHA256;
         c.targetManifestSha256 = TARGET_MANIFEST_SHA256;
         c.deltaUrl = DELTA_DOWNLOAD_URL;
         c.deltaSize = DELTA_EXPECTED_SIZE;
@@ -186,7 +191,9 @@ public final class ServerPackage {
             log(listener, "Cache server lengkap rusak (isi tidak cocok "
                     + "manifest), unduh ulang paket full.");
         } else if (info != null && cfg.hasDelta()
-                && cfg.baseManifestSha256.equals(info.manifestSha256)) {
+                && (cfg.baseManifestSha256.equals(info.manifestSha256)
+                    || (cfg.altBaseManifestSha256 != null
+                        && cfg.altBaseManifestSha256.equals(info.manifestSha256)))) {
             // Isi cache basis diverifikasi saat delta diterapkan
             // (hash tiap berkas); verifikasi terpisah hanya bila delta
             // gagal dan cache lama mau dipakai sebagai cadangan.

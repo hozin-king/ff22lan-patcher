@@ -27,6 +27,20 @@ overlay aman dipasang permanen dan fitur cukup dinyalakan lewat env.
 - **20 player dummy**: 5 per guild (`RakaPratama`, `SintaAulia`, …; id
   `990000001`+, level 45–68, ranking points 2050–3650, statistik musim,
   liked, badge, sebagian elite pass, sebagian online sebagian offline).
+- **Kosmetik bot (bot-skin)**: tiap dummy memakai avatar skill aktif/
+  pasif katalog `db/avatars` berbeda, outfit bundle bernama exchange
+  store (isi persis `bundle_rewards.json`), headpic/banner heroic
+  `db/rank.js`, 4 emote, shows lengkap (Evo lv7/named weapon skin,
+  backpack, vehicle skin `908031003`, parachute, skyboard, loot box,
+  pin, flight, group anim, music), skill slot 0 innate + 3 pasif
+  (avatar sumbernya dimiliki di backpack agar tidak dibuang
+  normalisasi), pet + pet skin, exp sesuai kurva `db/level.js`,
+  rank/CS rank dari tier poin. Semua ID terverifikasi ada di
+  `config/items.json` (`tests/bot-skin.test.js`). Bot match
+  (BR/CS/Training/Lone Wolf) ditangani patch binary
+  `bot-skin-patch/`; vehicle skin belum terbukti diterapkan ke
+  kendaraan yang dikendarai (tidak ada field skin di
+  `VehicleInitEntry`/`brVehicle`).
 - Id dummy berada di ruang cadangan jauh dari id asli (akun asli mulai
   `10000001`, guild asli = unix seconds), jadi tidak mungkin bertabrakan.
 
@@ -39,8 +53,8 @@ overlay aman dipasang permanen dan fitur cukup dinyalakan lewat env.
 | `GetClanMembers` | anggota dummy (captain/vice/member) + pemanggil bila sudah join |
 | `RequestJoinClan` | join guild dummy (lihat keamanan di bawah) |
 | `Leaderboard` / `MajorGetGlobalLeaderboard` `main_type` 1001–1004 | leaderboard guild (`ClanLeaderboardRes`, guild dummy + guild asli dari akun tersimpan, `self` = guild pemanggil) |
-| `Leaderboard` `main_type` 1–6 | player dummy ikut ranking akun asli |
-| `GetTopNDailyLeaderboard`, `GetDailyLeaderboardByAccountID` | papan berisi akun asli + dummy (sebelumnya stub kosong) |
+| `Leaderboard` `main_type` 0–14 | 20 player dummy + akun asli berdampingan di semua papan (BR ranked skor/kill/win, casual kill/win dari match settle, badge, CS kill/win/skor 11–13 dengan statistik CS asli, periodik 14); akun pemanggil selalu ada di `items` pada posisi jujurnya walau di bawah semua dummy (#21) dan di luar halaman pertama, dokumen pemanggil segar menang atas salinan DB basi (update sesudah settlement), tanpa duplikat |
+| `GetTopNDailyLeaderboard`, `GetDailyLeaderboardByAccountID` | papan harian nyata: skor akun asli dari match yang settle hari ini (net rank points + kill/win), dummy berstatistik harian deterministik per hari; pemanggil selalu tampil, `self` bisa akun lain yang diminta |
 | `GetFriend`, `GetFriendIDs`, `GetRecommendedFriend` | player dummy sebagai teman (online/offline) |
 | `FuzzySearchAccountByName` | player dummy ikut hasil pencarian (coba cari `dummy`) |
 | `GetAccountInfoByAccountID`, `GetPlayerPersonalShow`, `GetPlayerBriefInfo` (+ heroic/battle-tag via `ProfileSocial`) | profil player dummy lengkap, termasuk guild-nya |
@@ -625,6 +639,23 @@ apakah match di map selain Bermuda berjalan layak. Bila tampilan
 kartu rusak, `FF22_BR_MAPS=0` mengembalikan katalog lama tanpa build
 ulang. Berkas baru ini juga harus masuk manifest overlay aplikasi
 (`index.txt` count/hash) saat integrasi.
+
+**Koreksi 18 Des 2026 (screenshot perangkat Kas, v2.12):** klien
+TIDAK mengelompokkan entri per map — 16 entri membuat kartu mode
+(BR-Ranked, Battle Royale, Clash Squad, Lone Wolf, CS-Ranked,
+Craftland, Training, Custom) sempit/terpotong/tumpang tindih.
+Default katalog kini kembali **satu kartu per mode**: BR-Ranked
+(1/1/2), BR (1/1/1), CS-Ranked (1/15/6), CS (1/15/1), Lone Wolf
+(11/43/1), Training (7/23/5) — 6 entri server; Craftland/Custom
+adalah kartu sisi klien. Pilihan map tidak hilang: pemilih
+"Pilih Map" bekerja sisi klien dari map terunduh (sudah menampilkan
+Bermuda + Paradise saat katalog server hanya Bermuda) dan pilihan
+itu sampai ke matchmaker sebagai `map_ids`/`available_maps` untuk
+undian random. Entri per map kini opt-in eksplisit saja
+(`FF22_BR_MAPS=all` atau daftar mis. `1,3`; diketahui merusak grid
+kartu). Tes `mode`/`map-catalog`/`purgatory-map` mengunci invariant
+satu kartu per mode; render akhir tetap harus dibuktikan di
+perangkat Kas.
 
 ## Audit map Purgatory (18 Des 2026)
 

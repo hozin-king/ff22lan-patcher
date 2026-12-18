@@ -36,7 +36,7 @@ valid.
 ## Rilis update server (delta)
 
 ```sh
-python3 tools/build-server-delta.py --delta-tag delta-v1
+python3 tools/build-server-delta.py --delta-tag delta-v2 --also-base <target-manifest delta sebelumnya>
 # menghasilkan server-full/ff22server-delta.zip + blok konstanta Java
 ```
 
