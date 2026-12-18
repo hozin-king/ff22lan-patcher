@@ -778,6 +778,23 @@ def build_cave():
     a.ldrx(0, SP, 0x70)
     a.ldrh(16, 0, 0xc8)
     a.strh(16, 3, 0x470)                  # lastHP
+    # Isi ulang item + nolkan timer item/skill: respawn Training
+    # berulang tanpa loot BR (lootBRContainerForBot hanya BR),
+    # jadi medkits/glooLeft yang habis tidak pernah kembali dan
+    # bot berhenti heal/gloo selamanya; healTill/nextWallAt/
+    # skillEnd/skillCD basi dari sebelum mati juga menahan
+    # heal/gloo/skill sesudah respawn. Meniru reset antar-ronde
+    # CS (equip_bot + post_reset di patch_cs_bots.py).
+    a.movw(16, 3)
+    a.strx(16, 3, 0x298)                  # medkits=3
+    a.strx(16, 3, 0x2a0)                  # glooLeft=3
+    for off in (0x528, 0x530, 0x538,      # healTill
+                0x558, 0x560, 0x568,      # nextWallAt
+                0x570, 0x578, 0x580,      # glooCrouchUntil
+                0x5a0, 0x5a8, 0x5b0,      # skillEnd
+                0x5b8, 0x5c0, 0x5c8,      # skillCD
+                0x5d0, 0x5d8, 0x5e0):     # skillLastTick
+        a.strx(31, 3, off)
     a.strx(31, 3, 0x2e0)                  # state
     a.strx(31, 3, 0x320)                  # navPath len
     a.strx(31, 3, 0x330)                  # pathStep

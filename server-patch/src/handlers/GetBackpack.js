@@ -17,7 +17,8 @@
 'use strict';
 
 const path = require('path');
-const { requireAccount, buildSelectedItems } = require('./_shared');
+const { requireAccount } = require('./_shared');
+const { buildSelectedItemsFull } = require('./_selectedItems');
 const { normalizeAccountLoadout } = require('./_skillLoadout');
 const {
   ensureWallet,
@@ -147,7 +148,7 @@ function handleGetBackpack(reqObj, ctx) {
             coins: wallet.coins || 0,
             gems: wallet.gems || 0
         },
-        selected_items: buildSelectedItems(account),
+        selected_items: buildSelectedItemsFull(account),
         items
     };
 }

@@ -110,10 +110,14 @@ async function handler(reqObj, ctx) {
     for (const m of room.members) {
       if (!m.account_id) continue;
       if (dummy.enabled() && dummy.isDummyPlayerId(m.account_id)) { dummySkipped += 1; continue; }
-      // the host is ctx.account (fresh); look the others up for their cosmetics.
-      let account = m.account_id === Number(ctx.account.uid)
-        ? ctx.account
-        : await getRepo().getById(m.account_id).catch(() => null);
+      // Every member, host included, is reloaded from the repo: the
+      // gateway cache (ctx.account) can lag a character/skill/pet switch
+      // made over HTTP, and minting the host token from it carried the
+      // previous loadout into the match.  Same rule as formMatch.
+      let account = await getRepo().getById(m.account_id).catch(() => null);
+      if (!account && m.account_id === Number(ctx.account.uid)) {
+        account = ctx.account;
+      }
       if (!account) {
         // Repo miss must not strand a seated player in the lobby while
         // everyone else launches: hand off from the room member record.

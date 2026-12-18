@@ -225,7 +225,11 @@ async function enterRoom(reqObj, ctx, opts = {}) {
       && /^(127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(String(room.last_server_addr))
       ? matchmaker.staticAddr(ctx.localAddress)
       : room.last_server_addr;
-    pushSuss(ctx.account, room, room.last_match_id, ownAddr, joiner);
+    // Reload from the repo first (gateway cache can lag an HTTP
+    // character/skill/pet switch), same rule as RoomStart/formMatch.
+    const freshAccount = await getRepo().getById(ctx.account.uid)
+      .catch(() => null) || ctx.account;
+    pushSuss(freshAccount, room, room.last_match_id, ownAddr, joiner);
     ctx.logger.info(`[room] spectate ingame room=${room.id} uid=${ctx.account.uid} ` +
       `-> match=${room.last_match_id} ${ownAddr}`);
   }

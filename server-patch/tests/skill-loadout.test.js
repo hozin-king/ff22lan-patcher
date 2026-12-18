@@ -50,6 +50,16 @@ const selectPet = require('../src/handlers/SelectPet');
 const renamePet = require('../src/handlers/RenamePet');
 const selectPetSkill = require('../src/handlers/SelectPetSkill');
 const selectPetSkin = require('../src/handlers/SelectPetSkin');
+const chooseBanner = require('../src/handlers/ChooseBanner');
+const chooseEmote = require('../src/handlers/ChooseEmote');
+const chooseHeadPic = require('../src/handlers/ChooseHeadPic');
+const chooseShow = require('../src/handlers/ChooseShow');
+const chooseLoadout = require('../src/handlers/ChooseLoadout');
+const changeClothes = require('../src/handlers/ChangeClothes');
+const feedPet = require('../src/handlers/FeedPet');
+const batchProfiles = require('../src/handlers/BatchGetSelectedProfiles');
+const roomStart = require('../src/tcp/handlers/RoomStart');
+const { getBus } = require('../src/bus/instance');
 const matchmaker = require('../src/tcp/matchmaker');
 const groups = require('../src/tcp/groups');
 const rooms = require('../src/tcp/rooms');
@@ -317,6 +327,100 @@ function grant(account, id, cnt = 1) {
     'room member record skills');
   assert.strictEqual(room.members[0].selected_pet_id, 1300000001,
     'room member record pet');
+
+
+  // --- lobby echoes must not resurrect stale/zero skill slots ----------
+  // Stock Choose*/ChangeClothes/ChooseLoadout returned selected_items
+  // verbatim: an account whose stored slots were still zero/stale got
+  // them echoed back to the lobby even though the profile was repaired.
+  stored = player.getById(uid);
+  stored.selected_items.slots = new Array(16).fill(0);
+  player.save(stored);
+  for (const [name, res] of [
+    ['ChooseBanner', chooseBanner.handler({ banner_id: 901000036 }, freshCtx(uid))],
+    ['ChooseHeadPic', chooseHeadPic.handler({ head_pic: 902000011 }, freshCtx(uid))],
+    ['ChooseShow', chooseShow.handler({ shows: [] }, freshCtx(uid))],
+    ['ChooseEmote', chooseEmote.handler({ slot_id: 1, emote_id: 909000001 }, freshCtx(uid))],
+    ['ChooseLoadout', chooseLoadout.handler({ loadouts: [] }, freshCtx(uid))]
+  ]) {
+    assert.deepStrictEqual(res.items.slots.slice(0, 4), [2206, 106, 206, 1406],
+      `${name} echoes repaired skill slots, not stale zeroes`);
+    assert.strictEqual(res.items.avatar_id, 102000015, `${name} avatar`);
+  }
+  const clothesRes = changeClothes.handler(
+    { avatar_id: 102000015, clothes: [203000001], skin_color: 5 }, freshCtx(uid));
+  assert.strictEqual(skillAt(clothesRes.profile, 0), 2206,
+    'ChangeClothes profile carries active skill');
+  stored = player.getById(uid);
+  assert.deepStrictEqual(stored.selected_items.slots.slice(0, 4),
+    [2206, 106, 206, 1406], 'ChangeClothes keeps selected skill slots');
+
+  // --- FeedPet / BatchGetSelectedProfiles were generic Empty stubs -----
+  const fed = await feedPet.handler(
+    { pet_id: 1300000001, food_id: 0, food_num: 1 }, freshCtx(uid));
+  assert(fed.old_level > 0 && fed.new_level === fed.old_level,
+    'FeedPet reports current pet level instead of stub zeroes');
+  assert.strictEqual(fed.new_exp, fed.old_exp, 'FeedPet exp not reset');
+  roundTrip('CSFeedPetRes', fed);
+  const batch = await batchProfiles.handler(
+    { account_ids: [uid, 424242424] }, freshCtx(uid));
+  assert.strictEqual(batch.profiles.length, 1, 'batch skips unknown ids');
+  assert.strictEqual(batch.profiles[0].account_id, uid);
+  assert.strictEqual(batch.profiles[0].avatar_profile.avatar_id, 102000015,
+    'batch profile is the selected character');
+  assert.strictEqual(skillAt(batch.profiles[0].avatar_profile, 0), 2206,
+    'batch profile carries active skill');
+  roundTrip('CSBatchGetProfileRes', batch);
+
+  // --- custom-room host token must not use the stale gateway cache -----
+  // SelectProfile saved Alok to the repo but (pre-fix) never published
+  // player.updated, and RoomStart minted the host token from ctx.account
+  // verbatim: switching character then starting a room carried the OLD
+  // character/skills.  RoomStart now reloads the host from the repo,
+  // exactly like every other member and the queue formMatch path.
+  const bus = getBus();
+  assert(bus, 'embedded bus present for room-start capture');
+  const pushes = [];
+  const origPublish = bus.publishPS.bind(bus);
+  bus.publishPS = async (type, payloadType, obj) => {
+    if (type === 'gw.push') pushes.push(obj);
+    return origPublish(type, payloadType, obj);
+  };
+  try {
+    await rooms.leave(uid).catch(() => null);
+    const hostRoom = await rooms.create(player.getById(uid), {
+      room_name: 'StaleHostRoom', map_id: 1, game_mode: 15, group_mode: 3,
+      max_member_num: 8, room_type: 1
+    });
+    const staleHost = player.getById(uid);
+    staleHost.selected_items = {
+      ...staleHost.selected_items, avatar_id: 102000024,
+      slots: [3806, 0, 0, 0, ...new Array(12).fill(0)]
+    };
+    staleHost.profile = { profiles: [{
+      avatar_id: 102000024, unlocked_level: 6, skin_color: 5, clothes: [],
+      equiped_skills: [{ slot_id: 0, skill_id: 3806 }], is_selected: true
+    }] };
+    await roomStart.handler({ room_id: hostRoom.id }, {
+      account: staleHost, logger, localAddress: '192.168.1.50',
+      savePlayer() { return staleHost; }
+    });
+    const suss = pushes.filter((x) => Number(x.target_account_id) === uid
+      && x.cmd === 16).pop();
+    assert(suss, 'room start suss pushed to host');
+    const Suss = lookup('MatchmakingSussNtf');
+    const sussObj = Suss.toObject(Suss.decode(suss.content),
+      { longs: Number, defaults: true });
+    claims = tokenClaims(sussObj.prepare_token);
+    assert.strictEqual(claims.show.avatar, 102000015,
+      'room host token avatar from repo, not stale gateway cache');
+    assert.deepStrictEqual(claims.show.skills, [2206, 106, 206, 1406],
+      'room host token skills from repo');
+    assert.strictEqual(claims.show.pet_id, 1300000001,
+      'room host token pet from repo');
+  } finally {
+    bus.publishPS = origPublish;
+  }
 
   console.log('skill-loadout.test.js: ALL PASS');
   console.log(

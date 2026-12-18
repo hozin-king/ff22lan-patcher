@@ -255,3 +255,40 @@ Belum uji perangkat: yang diharapkan bot terlihat di waiting
 island/buy/Training sejak detik pertama dan tetap terlihat;
 re-join berkala maks 12x berjarak >=1 dtk mengikuti pola reseed
 manusia bawaan.
+
+## Audit item+skill matchserver (18 Des 2026)
+
+Handler manusia asli utuh dan tidak dinonaktifkan patch kita
+(diff rantai final vs binary asli: nol byte berubah di
+`routeMatch`, `handleUseInventory` cmd 113, `handleTryUseInventory`
+cmd 131, `handlePlaceIcewall` cmd 218, `handleUseActiveSkill`
+cmd 244, `handleStopActiveSkill` cmd 245, `lookupActiveSkill`,
+`stepHeal`, `stepSkill`; satu-satunya sentuhan di fungsi item bot
+adalah ambang ranked: heal bot HP<=65% dan cooldown gloo 8-12 dtk).
+Skill aktif manusia diproses matchserver: gerbang kepemilikan
+`player.Skills`, cooldown, tabel `lookupActiveSkill` per grup
+skill (skillID/100; Alok 2206 durasi 10 dtk/CD 55 dtk, Chrono
+3806 durasi 6 dtk/CD 120 dtk + `spawnChronoShieldAt`), broadcast
+cmd 246, efek berkala `stepSkill`. Kelly 206 pasif, tidak ada
+pemrosesan pasif di matchserver. Grenade manusia: cmd 160/162/163
+tidak ada di `routeMatch` sehingga jatuh ke `handleUnknown`
+(log + dibuang); damage ledakan hanya lewat cmd 106
+`handleTakeDamage` laporan klien. Bot tidak punya grenade.
+Bot medkit/gloo/skill memakai AI BR yang sama di BR/CS/Training;
+skill bot hanya untuk kosmetik Alok/Chrono (2 dari 8), sisanya
+skillID 0.
+
+Perbaikan respawn Training: cave `respawn_bot` kini mengisi ulang
+`medkits=3`/`glooLeft=3` dan menolkan
+`healTill`/`nextWallAt`/`glooCrouchUntil`/`skillEnd`/`skillCD`/
+`skillLastTick`. Sebelumnya stok item bot Training habis permanen
+(tidak ada loot BR untuk mengisi ulang) dan timer basi sebelum
+mati menahan heal/gloo/skill sesudah respawn; reset antar-ronde
+CS sudah melakukan hal yang sama. Cave 3408 -> 3488 byte;
+`TRAIN_CAVE_SHA256` + 2 kata `TRAIN_SITES` (pri_faction/reseed)
+di `cs-patch/patch_cs_bots.py` diperbarui. Rantai dari binary
+asli training->CS->behavior->ranked pintar->plane-drop->
+spawn-ground lolos dan idempotent byte-identik di tiap tahap;
+cave lama/korup ditolak. Integrator wajib meregenerasi
+`MatchServerPatches.java` (app-src/integration) dari rantai baru
+sebelum build berikutnya. Belum uji perangkat.

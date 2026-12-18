@@ -5,6 +5,7 @@
  * never clears the previously selected character. */
 
 const { requireAccount, buildAvatarProfile } = require('./_shared');
+const { publishPlayerUpdated } = require('./_economy');
 const {
   ensureOwnedAvatarProfile,
   isUnlockAll,
@@ -39,6 +40,7 @@ function handleSelectProfile(reqObj, ctx) {
   }
 
   if (typeof ctx.savePlayer === 'function') ctx.savePlayer();
+  if (selected) publishPlayerUpdated(account.uid, ctx.logger).catch(() => {});
   if (!selected) return {};
   ctx.logger.info(`[avatar] SelectProfile uid=${account.uid} avatar_id=${selected.avatar_id}`);
   return { profile: buildAvatarProfile(selected) };

@@ -1,6 +1,8 @@
 package id.hozinking.ff22lanpatcher.core;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -10,30 +12,103 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLConnection;
+import java.nio.charset.Charset;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 /**
- * Server lengkap FF22LAN tidak lagi tertanam di APK patcher (patcher
- * tetap kecil). Paketnya disimpan sebagai aset rilis GitHub terpisah
- * (tag tetap {@code server-v3}); patcher mengunduhnya sekali,
- * memverifikasi ukuran + SHA-256, lalu menyimpannya sebagai cache di
- * folder berkas aplikasi. Patch berikutnya memakai cache tanpa unduh.
+ * Server lengkap FF22LAN tidak tertanam di APK patcher (patcher tetap
+ * kecil). Paketnya aset rilis GitHub terpisah; patcher mengunduhnya
+ * SEKALI, memverifikasi, lalu menyimpannya sebagai cache di folder
+ * berkas aplikasi. Patch berikutnya memakai cache tanpa unduh.
  *
- * Fallback jelas: cache valid selalu dipakai lebih dulu; bila unduhan
- * gagal dan tidak ada cache valid, patch berhenti dengan pesan yang
- * menyebut penyebabnya — tidak diam-diam patch tanpa server lengkap.
- * Bila server diperbarui, terbitkan tag server-vN baru dan naikkan
- * konstanta di sini (URL + ukuran + hash) bersamaan.
+ * Identitas versi server = SHA-256 manifest di dalam zip
+ * ({@code .ff22server-full-manifest.txt}: daftar path|ukuran|sha256
+ * semua berkas), BUKAN hash byte zip-nya. Dengan begitu cache lama
+ * bisa diperbarui dengan paket DELTA kecil (hanya berkas overlay yang
+ * berubah, biasanya puluhan KB) tanpa mengunduh ulang 15 MB:
+ *
+ * <ol>
+ *   <li>Cache manifest == target dan semua berkas terverifikasi
+ *       &rarr; pakai cache, nol unduhan.</li>
+ *   <li>Cache manifest == basis dan ada delta &rarr; unduh delta kecil
+ *       saja, terapkan ke salinan cache secara atomik (tulis berkas
+ *       sementara, verifikasi hash tiap berkas + manifest hasil ==
+ *       target, baru tukar). Cache lama tidak disentuh sebelum hasil
+ *       terbukti benar.</li>
+ *   <li>Tidak ada cache valid &rarr; unduh paket full sekali (lalu
+ *       delta bila full masih basis lama).</li>
+ * </ol>
+ *
+ * Keputusan bila delta gagal (unduhan rusak/hash beda/basis tidak
+ * cocok): cache lama yang masih valid DIPAKAI dengan peringatan log
+ * yang jelas, dan delta dicoba lagi pada Patch berikutnya — kecuali
+ * {@link #DELTA_REQUIRED} true, artinya server lama tidak kompatibel
+ * dengan patcher ini; maka cache lama TIDAK dipakai: dicoba unduh
+ * full target bila paket full memang generasi target, selain itu
+ * Patch berhenti dengan pesan jelas. Cache lama tidak pernah dihapus
+ * sebelum penggantinya terbukti valid.
+ *
+ * Rilis server baru: jalankan {@code tools/build-server-delta.py}
+ * (menghasilkan ff22server-delta.zip + blok konstanta siap tempel),
+ * terbitkan delta sebagai tag {@code delta-vN}, tempel konstanta di
+ * bawah. Paket full hanya perlu diterbitkan ulang bila basis berubah
+ * besar (mis. node_modules) atau delta sudah tidak kecil lagi.
  */
 public final class ServerPackage {
 
     public static final String FILE_NAME = "ff22server-full.zip";
+    public static final String DELTA_FILE_NAME = "ff22server-delta.zip";
+    static final String MANIFEST_NAME = ".ff22server-full-manifest.txt";
+    static final String DELTA_MANIFEST_NAME = ".ff22server-delta-manifest.txt";
+
+    // --- Paket full (unduhan pertama / penyelamat) -------------------
     public static final String DOWNLOAD_URL =
             "https://github.com/hozin-king/ff22lan-patcher/releases/download/"
                     + "server-v3/ff22server-full.zip";
     public static final long EXPECTED_SIZE = 15171042L;
     public static final String EXPECTED_SHA256 =
             "ac9a10a5b671722cefcc2f6ee25dcde84ea2220009552254ccfe4964536be645";
+    /** SHA-256 manifest di dalam paket full di atas. */
+    public static final String FULL_MANIFEST_SHA256 =
+            "42c673dc8bc98d672dbf7ecb3eecd86e97ab2ca13090b0ed95de57d8db0aa2c8";
+
+    // --- Generasi server yang diminta patcher ini --------------------
+    /** Manifest cache lama yang delta di bawah bisa diterapkan padanya. */
+    public static final String BASE_MANIFEST_SHA256 =
+            "42c673dc8bc98d672dbf7ecb3eecd86e97ab2ca13090b0ed95de57d8db0aa2c8";
+    /** Manifest hasil akhir yang harus dipakai patch. */
+    public static final String TARGET_MANIFEST_SHA256 =
+            "ee70f27e72d8db4f08ec0a921d6662fb753cd5211ef2a983149fe5f5aa5fae79";
+
+    // --- Paket delta kecil (tag delta-v1, dari basis server-v3) -------
+    // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v1
+    // (16 berkas overlay berubah/baru; terbitkan delta SEBELUM patcher ini).
+    public static final String DELTA_DOWNLOAD_URL =
+            "https://github.com/hozin-king/ff22lan-patcher/releases/download/"
+                    + "delta-v1/ff22server-delta.zip";
+    public static final long DELTA_EXPECTED_SIZE = 27284L;
+    public static final String DELTA_EXPECTED_SHA256 =
+            "1db319dca6bee211cea1d01661fc1b08a8f87e615e35fd6decb09dcdaf4a5593";
+    /**
+     * True hanya bila server generasi basis tidak kompatibel dengan
+     * patcher ini (mis. protokol berubah): delta gagal = Patch berhenti
+     * / unduh full target, cache lama tidak dipakai diam-diam.
+     */
+    public static final boolean DELTA_REQUIRED = false;
+
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+    /** Waktu tetap entri zip hasil delta (deterministik, bukan jam HP). */
+    private static final long FIXED_ENTRY_TIME = 1766016000000L; // 2026-12-18 UTC
 
     private ServerPackage() {
     }
@@ -44,59 +119,508 @@ public final class ServerPackage {
         void onLog(String message);
     }
 
+    /** Konfigurasi generasi server; dipisah agar bisa diuji di desktop. */
+    static final class Config {
+        String fullUrl;
+        long fullSize;
+        String fullSha256;
+        String fullManifestSha256;
+        String baseManifestSha256;
+        String targetManifestSha256;
+        String deltaUrl;
+        long deltaSize;
+        String deltaSha256;
+        boolean deltaRequired;
+
+        boolean hasDelta() {
+            return deltaUrl != null && deltaUrl.length() > 0;
+        }
+    }
+
+    static Config defaultConfig() {
+        Config c = new Config();
+        c.fullUrl = DOWNLOAD_URL;
+        c.fullSize = EXPECTED_SIZE;
+        c.fullSha256 = EXPECTED_SHA256;
+        c.fullManifestSha256 = FULL_MANIFEST_SHA256;
+        c.baseManifestSha256 = BASE_MANIFEST_SHA256;
+        c.targetManifestSha256 = TARGET_MANIFEST_SHA256;
+        c.deltaUrl = DELTA_DOWNLOAD_URL;
+        c.deltaSize = DELTA_EXPECTED_SIZE;
+        c.deltaSha256 = DELTA_EXPECTED_SHA256;
+        c.deltaRequired = DELTA_REQUIRED;
+        return c;
+    }
+
     /**
-     * Pastikan paket server lengkap tersedia dan terverifikasi di
-     * {@code cacheDir}. Mengembalikan berkas cache siap pakai.
+     * Pastikan paket server lengkap generasi target tersedia dan
+     * terverifikasi di {@code cacheDir}. Mengembalikan berkas cache
+     * siap pakai (mungkin generasi basis bila delta gagal dan tidak
+     * wajib — selalu dengan peringatan log).
      */
     public static File ensureCached(File cacheDir, Listener listener)
             throws IOException {
-        return ensureCached(cacheDir, DOWNLOAD_URL, EXPECTED_SIZE,
-                EXPECTED_SHA256, listener);
+        return ensureCached(cacheDir, defaultConfig(), listener);
     }
 
-    static File ensureCached(File cacheDir, String url, long expectedSize,
-            String expectedSha256, Listener listener) throws IOException {
+    static File ensureCached(File cacheDir, Config cfg, Listener listener)
+            throws IOException {
+        if (!cfg.hasDelta()
+                && !cfg.targetManifestSha256.equals(cfg.fullManifestSha256)) {
+            throw new IOException("Konfigurasi server patcher tidak konsisten "
+                    + "(target tanpa delta). Perbarui aplikasi patcher.");
+        }
         if (!cacheDir.isDirectory() && !cacheDir.mkdirs()) {
             throw new IOException("Folder cache server tidak bisa dibuat: "
                     + cacheDir);
         }
         File cached = new File(cacheDir, FILE_NAME);
-        if (isValid(cached, expectedSize, expectedSha256)) {
-            log(listener, "Server lengkap sudah ada di cache ("
-                    + (expectedSize / 1048576L) + " MB), tidak unduh lagi.");
-            return cached;
+        ManifestInfo info = identify(cached);
+        if (info != null
+                && cfg.targetManifestSha256.equals(info.manifestSha256)) {
+            if (verifyEntries(cached, info) == null) {
+                log(listener, "Server lengkap sudah ada di cache dan "
+                        + "terverifikasi, tidak unduh lagi.");
+                return cached;
+            }
+            log(listener, "Cache server lengkap rusak (isi tidak cocok "
+                    + "manifest), unduh ulang paket full.");
+        } else if (info != null && cfg.hasDelta()
+                && cfg.baseManifestSha256.equals(info.manifestSha256)) {
+            // Isi cache basis diverifikasi saat delta diterapkan
+            // (hash tiap berkas); verifikasi terpisah hanya bila delta
+            // gagal dan cache lama mau dipakai sebagai cadangan.
+            return applyDeltaOrFallback(cacheDir, cached, info, cfg, listener);
+        } else if (info != null) {
+            log(listener, "Cache server generasi lama/tidak dikenal, "
+                    + "unduh paket full sekali.");
+        } else if (cached.isFile()) {
+            // Jangan hapus dulu: pengganti harus terbukti valid dulu.
+            log(listener, "Cache server lengkap rusak/tidak terbaca, "
+                    + "unduh ulang paket full.");
         }
-        if (cached.isFile()) {
-            log(listener, "Cache server lengkap rusak/berbeda, unduh ulang.");
-            //noinspection ResultOfMethodCallIgnored
-            cached.delete();
-        }
+        return downloadFullThenDelta(cacheDir, cached, cfg, listener);
+    }
+
+    /**
+     * Unduh full, pasang atomik, lalu delta bila full masih basis.
+     * Bila unduhan/verifikasi gagal, cache lama (bila ada) tidak
+     * disentuh dan pesan menyebut penyebabnya.
+     */
+    private static File downloadFullThenDelta(File cacheDir, File cached,
+            Config cfg, Listener listener) throws IOException {
         File part = new File(cacheDir, FILE_NAME + ".part");
         try {
-            download(url, part, expectedSize, listener);
+            download(cfg.fullUrl, part, cfg.fullSize,
+                    "server lengkap", listener);
         } catch (IOException e) {
-            //noinspection ResultOfMethodCallIgnored
-            part.delete();
+            deleteQuietly(part);
             throw new IOException("Gagal mengunduh server lengkap dari GitHub ("
                     + e.getMessage() + "). Patch butuh paket ini sekali saja; "
                     + "nyalakan internet lalu tekan Patch lagi. "
                     + "Hasil lama tidak ditimpa.", e);
         }
-        if (!isValid(part, expectedSize, expectedSha256)) {
-            //noinspection ResultOfMethodCallIgnored
-            part.delete();
+        if (!isValid(part, cfg.fullSize, cfg.fullSha256)) {
+            deleteQuietly(part);
             throw new IOException("Unduhan server lengkap tidak cocok "
                     + "(ukuran/hash berbeda), dibuang. Coba Patch lagi; "
                     + "bila tetap gagal, paket di GitHub perlu diperbarui.");
         }
-        if (!part.renameTo(cached)) {
-            //noinspection ResultOfMethodCallIgnored
-            part.delete();
-            throw new IOException("Tidak bisa menyimpan cache server lengkap.");
+        ManifestInfo info = identify(part);
+        if (info == null
+                || !cfg.fullManifestSha256.equals(info.manifestSha256)
+                || verifyEntries(part, info) != null) {
+            deleteQuietly(part);
+            throw new IOException("Paket server lengkap terunduh tetapi isinya "
+                    + "tidak cocok dengan manifest yang diharapkan, dibuang. "
+                    + "Coba Patch lagi; bila tetap gagal, paket di GitHub "
+                    + "perlu diperbarui.");
         }
+        installAtomically(part, cached);
         log(listener, "Server lengkap terunduh dan terverifikasi (SHA-256 cocok).");
+        if (cfg.hasDelta()
+                && cfg.baseManifestSha256.equals(info.manifestSha256)
+                && !cfg.targetManifestSha256.equals(info.manifestSha256)) {
+            return applyDeltaOrFallback(cacheDir, cached, info, cfg, listener);
+        }
         return cached;
     }
+
+    /**
+     * Cache basis valid ada: unduh + terapkan delta kecil. Gagal dan
+     * tidak wajib &rarr; pakai cache lama + peringatan. Gagal dan wajib
+     * &rarr; unduh full target bila tersedia, selain itu berhenti jelas.
+     */
+    private static File applyDeltaOrFallback(File cacheDir, File cached,
+            ManifestInfo baseInfo, Config cfg, Listener listener)
+            throws IOException {
+        File deltaPart = new File(cacheDir, DELTA_FILE_NAME + ".part");
+        try {
+            download(cfg.deltaUrl, deltaPart, cfg.deltaSize,
+                    "update server kecil", listener);
+            if (!isValid(deltaPart, cfg.deltaSize, cfg.deltaSha256)) {
+                throw new IOException("ukuran/hash delta berbeda");
+            }
+            File updated = applyDelta(cacheDir, cached, baseInfo, deltaPart,
+                    cfg, listener);
+            installAtomically(updated, cached);
+            log(listener, "Update server kecil diterapkan dan terverifikasi; "
+                    + "cache server sekarang generasi terbaru.");
+            return cached;
+        } catch (IOException e) {
+            if (!cfg.deltaRequired) {
+                if (verifyEntries(cached, baseInfo) != null) {
+                    log(listener, "Update server kecil gagal (" + e.getMessage()
+                            + ") dan cache lama ternyata rusak; mengunduh "
+                            + "paket full sekali.");
+                    return downloadFullThenDelta(cacheDir, cached, cfg, listener);
+                }
+                log(listener, "PERINGATAN: update server kecil gagal ("
+                        + e.getMessage() + "). Server lama di cache yang masih "
+                        + "valid tetap dipakai untuk Patch ini; update dicoba "
+                        + "lagi pada Patch berikutnya. Tidak unduh 15 MB.");
+                return cached;
+            }
+            if (cfg.targetManifestSha256.equals(cfg.fullManifestSha256)) {
+                log(listener, "Update server kecil gagal (" + e.getMessage()
+                        + ") padahal wajib untuk kompatibilitas; mengunduh "
+                        + "paket full generasi terbaru sebagai penyelamat.");
+                return downloadFullThenDelta(cacheDir, cached, cfg, listener);
+            }
+            throw new IOException("Update server kecil wajib untuk "
+                    + "kompatibilitas patcher ini tetapi gagal ("
+                    + e.getMessage() + "). Server lama di cache TIDAK dipakai "
+                    + "karena tidak kompatibel dan tidak dihapus. Nyalakan "
+                    + "internet lalu tekan Patch lagi.", e);
+        } finally {
+            deleteQuietly(deltaPart);
+        }
+    }
+
+    /**
+     * Terapkan delta ke salinan cache; mengembalikan berkas sementara
+     * hasil yang sudah terverifikasi penuh (belum dipasang). Cache
+     * asli tidak disentuh di sini.
+     */
+    static File applyDelta(File cacheDir, File cached, ManifestInfo baseInfo,
+            File deltaFile, Config cfg, Listener listener) throws IOException {
+        DeltaManifest delta = readDeltaManifest(deltaFile);
+        if (!delta.baseManifestSha256.contains(baseInfo.manifestSha256)) {
+            throw new IOException("delta dibuat untuk basis server lain");
+        }
+        if (!cfg.targetManifestSha256.equals(delta.targetManifestSha256)) {
+            throw new IOException("target delta tidak cocok dengan patcher ini");
+        }
+        // Rekonstruksi manifest target dari manifest basis + delta.
+        TreeMap<String, ManifestEntry> target =
+                new TreeMap<String, ManifestEntry>(baseInfo.entries);
+        for (String path : delta.deletes) {
+            if (target.remove(path) == null) {
+                throw new IOException("delta menghapus berkas yang tidak ada: "
+                        + path);
+            }
+        }
+        target.putAll(delta.changes);
+        byte[] targetManifest = buildManifest(target);
+        if (!cfg.targetManifestSha256.equals(sha256Hex(targetManifest))) {
+            throw new IOException("manifest hasil delta tidak cocok dengan target");
+        }
+
+        ZipFile deltaZip = new ZipFile(deltaFile);
+        ZipFile baseZip = new ZipFile(cached);
+        File tmp = new File(cacheDir, FILE_NAME + ".delta-tmp");
+        try {
+            // Entri delta harus persis manifest delta + berkas berubah.
+            Set<String> deltaNames = entryNames(deltaZip);
+            Set<String> expectedNames =
+                    new HashSet<String>(delta.changes.keySet());
+            expectedNames.add(DELTA_MANIFEST_NAME);
+            if (!deltaNames.equals(expectedNames)) {
+                throw new IOException("isi paket delta tidak sesuai manifestnya");
+            }
+            OutputStream fileOut = new BufferedOutputStream(
+                    new FileOutputStream(tmp));
+            ZipOutputStream zipOut = new ZipOutputStream(fileOut);
+            zipOut.setLevel(6);
+            try {
+                writeEntry(zipOut, MANIFEST_NAME, targetManifest);
+                int total = target.size();
+                int done = 0;
+                int lastPercent = -1;
+                byte[] buf = new byte[65536];
+                for (Map.Entry<String, ManifestEntry> e : target.entrySet()) {
+                    String path = e.getKey();
+                    ZipFile source = delta.changes.containsKey(path)
+                            ? deltaZip : baseZip;
+                    ZipEntry srcEntry = source.getEntry(path);
+                    if (srcEntry == null) {
+                        throw new IOException("berkas hilang saat delta: " + path);
+                    }
+                    InputStream in = new BufferedInputStream(
+                            source.getInputStream(srcEntry));
+                    try {
+                        ZipEntry outEntry = new ZipEntry(path);
+                        outEntry.setTime(FIXED_ENTRY_TIME);
+                        zipOut.putNextEntry(outEntry);
+                        MessageDigest md = newSha256();
+                        long size = 0;
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            zipOut.write(buf, 0, n);
+                            md.update(buf, 0, n);
+                            size += n;
+                        }
+                        zipOut.closeEntry();
+                        if (size != e.getValue().size
+                                || !e.getValue().sha256.equals(hex(md.digest()))) {
+                            throw new IOException(
+                                    "hash berkas tidak cocok: " + path);
+                        }
+                    } finally {
+                        in.close();
+                    }
+                    done++;
+                    if (listener != null && total > 0) {
+                        int percent = done * 100 / total;
+                        if (percent != lastPercent && percent % 10 == 0) {
+                            lastPercent = percent;
+                            listener.onProgress(percent,
+                                    "Menerapkan update server… " + percent + "%");
+                        }
+                    }
+                }
+            } finally {
+                zipOut.close();
+            }
+        } catch (IOException e) {
+            deleteQuietly(tmp);
+            throw e;
+        } finally {
+            closeQuietly(deltaZip);
+            closeQuietly(baseZip);
+        }
+        // Tiap berkas hasil sudah di-hash saat disalin di atas dan
+        // manifest rekonstruksi cocok target; cukup pastikan manifest
+        // yang tertulis di berkas hasil memang manifest target itu.
+        ManifestInfo result = identify(tmp);
+        if (result == null
+                || !cfg.targetManifestSha256.equals(result.manifestSha256)) {
+            deleteQuietly(tmp);
+            throw new IOException("hasil delta tidak terverifikasi "
+                    + "(manifest hasil tidak cocok)");
+        }
+        return tmp;
+    }
+
+    // --- Manifest -----------------------------------------------------
+
+    static final class ManifestEntry {
+        final long size;
+        final String sha256;
+
+        ManifestEntry(long size, String sha256) {
+            this.size = size;
+            this.sha256 = sha256;
+        }
+    }
+
+    static final class ManifestInfo {
+        String manifestSha256;
+        TreeMap<String, ManifestEntry> entries;
+    }
+
+    /** Baca + parse manifest di dalam zip; null bila tidak terbaca. */
+    static ManifestInfo identify(File file) {
+        if (file == null || !file.isFile()) {
+            return null;
+        }
+        ZipFile zip = null;
+        try {
+            zip = new ZipFile(file);
+            ZipEntry entry = zip.getEntry(MANIFEST_NAME);
+            if (entry == null) {
+                return null;
+            }
+            byte[] manifest = readAll(zip.getInputStream(entry));
+            ManifestInfo info = new ManifestInfo();
+            info.manifestSha256 = sha256Hex(manifest);
+            info.entries = parseManifest(manifest);
+            return info.entries == null ? null : info;
+        } catch (IOException e) {
+            return null;
+        } finally {
+            closeQuietly(zip);
+        }
+    }
+
+    static TreeMap<String, ManifestEntry> parseManifest(byte[] manifest) {
+        String text = new String(manifest, UTF8);
+        String[] lines = text.split("\n");
+        if (lines.length < 1 || !lines[0].startsWith("# ff22server-full v2 count=")) {
+            return null;
+        }
+        int count;
+        try {
+            count = Integer.parseInt(lines[0].substring(
+                    "# ff22server-full v2 count=".length()).trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        TreeMap<String, ManifestEntry> entries =
+                new TreeMap<String, ManifestEntry>();
+        for (int i = 1; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.length() == 0) {
+                continue;
+            }
+            String[] parts = line.split("\\|");
+            if (parts.length != 3 || !isSafePath(parts[0])) {
+                return null;
+            }
+            try {
+                entries.put(parts[0], new ManifestEntry(
+                        Long.parseLong(parts[1]), parts[2]));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return entries.size() == count ? entries : null;
+    }
+
+    static byte[] buildManifest(TreeMap<String, ManifestEntry> entries) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("# ff22server-full v2 count=").append(entries.size()).append('\n');
+        for (Map.Entry<String, ManifestEntry> e : entries.entrySet()) {
+            sb.append(e.getKey()).append('|').append(e.getValue().size)
+                    .append('|').append(e.getValue().sha256).append('\n');
+        }
+        return sb.toString().getBytes(UTF8);
+    }
+
+    /**
+     * Verifikasi semua entri zip terhadap manifestnya (ukuran + hash,
+     * tanpa entri ekstra/hilang). Null = valid, selain itu alasannya.
+     */
+    static String verifyEntries(File file, ManifestInfo info) {
+        ZipFile zip = null;
+        try {
+            zip = new ZipFile(file);
+            Set<String> names = entryNames(zip);
+            Set<String> expected = new HashSet<String>(info.entries.keySet());
+            expected.add(MANIFEST_NAME);
+            if (!names.equals(expected)) {
+                return "daftar berkas tidak sesuai manifest";
+            }
+            byte[] buf = new byte[65536];
+            for (Map.Entry<String, ManifestEntry> e : info.entries.entrySet()) {
+                ZipEntry entry = zip.getEntry(e.getKey());
+                if (entry.getSize() != e.getValue().size) {
+                    return "ukuran berbeda: " + e.getKey();
+                }
+                InputStream in = new BufferedInputStream(
+                        zip.getInputStream(entry));
+                try {
+                    MessageDigest md = newSha256();
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        md.update(buf, 0, n);
+                    }
+                    if (!e.getValue().sha256.equals(hex(md.digest()))) {
+                        return "hash berbeda: " + e.getKey();
+                    }
+                } finally {
+                    in.close();
+                }
+            }
+            return null;
+        } catch (IOException e) {
+            return "zip tidak terbaca (" + e.getMessage() + ")";
+        } finally {
+            closeQuietly(zip);
+        }
+    }
+
+    // --- Manifest delta ----------------------------------------------
+
+    static final class DeltaManifest {
+        final Set<String> baseManifestSha256 = new HashSet<String>();
+        String targetManifestSha256;
+        final TreeMap<String, ManifestEntry> changes =
+                new TreeMap<String, ManifestEntry>();
+        final List<String> deletes = new ArrayList<String>();
+    }
+
+    static DeltaManifest readDeltaManifest(File deltaFile) throws IOException {
+        ZipFile zip = new ZipFile(deltaFile);
+        try {
+            ZipEntry entry = zip.getEntry(DELTA_MANIFEST_NAME);
+            if (entry == null) {
+                throw new IOException("manifest delta tidak ada");
+            }
+            String text = new String(readAll(zip.getInputStream(entry)), UTF8);
+            DeltaManifest delta = new DeltaManifest();
+            String[] lines = text.split("\n");
+            if (lines.length < 1
+                    || !"# ff22server-delta v1".equals(lines[0].trim())) {
+                throw new IOException("format manifest delta tidak dikenal");
+            }
+            for (int i = 1; i < lines.length; i++) {
+                String line = lines[i].trim();
+                if (line.length() == 0) {
+                    continue;
+                } else if (line.startsWith("base-manifest-sha256=")) {
+                    delta.baseManifestSha256.add(
+                            line.substring("base-manifest-sha256=".length()));
+                } else if (line.startsWith("target-manifest-sha256=")) {
+                    delta.targetManifestSha256 =
+                            line.substring("target-manifest-sha256=".length());
+                } else if (line.startsWith("-")) {
+                    String path = line.substring(1);
+                    if (!isSafePath(path)) {
+                        throw new IOException("path delta tidak aman: " + path);
+                    }
+                    delta.deletes.add(path);
+                } else {
+                    String[] parts = line.split("\\|");
+                    if (parts.length != 3 || !isSafePath(parts[0])) {
+                        throw new IOException("baris manifest delta rusak: " + line);
+                    }
+                    try {
+                        delta.changes.put(parts[0], new ManifestEntry(
+                                Long.parseLong(parts[1]), parts[2]));
+                    } catch (NumberFormatException e) {
+                        throw new IOException("ukuran delta rusak: " + line);
+                    }
+                }
+            }
+            if (delta.baseManifestSha256.isEmpty()
+                    || delta.targetManifestSha256 == null) {
+                throw new IOException("manifest delta tidak lengkap");
+            }
+            return delta;
+        } finally {
+            closeQuietly(zip);
+        }
+    }
+
+    /** Path server yang aman: relatif, tanpa .., tanpa backslash/drive. */
+    static boolean isSafePath(String path) {
+        if (path == null || path.length() == 0 || path.startsWith("/")
+                || path.contains("\\") || path.contains(":")
+                || MANIFEST_NAME.equals(path)
+                || DELTA_MANIFEST_NAME.equals(path)) {
+            return false;
+        }
+        String[] parts = path.split("/");
+        for (String part : parts) {
+            if (part.length() == 0 || ".".equals(part) || "..".equals(part)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // --- Unduh / pasang ----------------------------------------------
 
     static boolean isValid(File file, long expectedSize, String expectedSha256) {
         if (!file.isFile() || file.length() != expectedSize) {
@@ -110,9 +634,11 @@ public final class ServerPackage {
     }
 
     private static void download(String url, File part, long expectedSize,
-            Listener listener) throws IOException {
-        log(listener, "Mengunduh server lengkap dari GitHub ("
-                + (expectedSize / 1048576L) + " MB, sekali saja)…");
+            String label, Listener listener) throws IOException {
+        String sizeText = expectedSize >= 1048576L
+                ? (expectedSize / 1048576L) + " MB"
+                : Math.max(1L, expectedSize / 1024L) + " KB";
+        log(listener, "Mengunduh " + label + " dari GitHub (" + sizeText + ")…");
         URLConnection conn = new URL(url).openConnection();
         conn.setConnectTimeout(20000);
         conn.setReadTimeout(60000);
@@ -136,13 +662,16 @@ public final class ServerPackage {
                 while ((n = in.read(buf)) > 0) {
                     out.write(buf, 0, n);
                     done += n;
+                    if (done > expectedSize && expectedSize > 0) {
+                        throw new IOException("unduhan lebih besar dari seharusnya");
+                    }
                     if (listener != null && expectedSize > 0) {
                         int percent = (int) Math.min(100,
                                 done * 100 / expectedSize);
                         if (percent != lastPercent) {
                             lastPercent = percent;
-                            listener.onProgress(percent,
-                                    "Mengunduh server lengkap… " + percent + "%");
+                            listener.onProgress(percent, "Mengunduh " + label
+                                    + "… " + percent + "%");
                         }
                     }
                 }
@@ -155,13 +684,67 @@ public final class ServerPackage {
         }
     }
 
-    static String sha256Hex(File file) throws IOException {
-        MessageDigest md;
-        try {
-            md = MessageDigest.getInstance("SHA-256");
-        } catch (Exception e) {
-            throw new IOException("SHA-256 tidak tersedia", e);
+    /**
+     * Tukar berkas hasil terverifikasi menjadi cache: cache lama
+     * digeser ke .bak dulu, hasil masuk, .bak dibuang; gagal di
+     * tengah &rarr; cache lama dikembalikan.
+     */
+    static void installAtomically(File prepared, File cached) throws IOException {
+        File backup = new File(cached.getParentFile(), cached.getName() + ".bak");
+        deleteQuietly(backup);
+        boolean movedOld = false;
+        if (cached.isFile()) {
+            if (!cached.renameTo(backup)) {
+                throw new IOException("Tidak bisa menggeser cache server lama.");
+            }
+            movedOld = true;
         }
+        if (!prepared.renameTo(cached)) {
+            if (movedOld) {
+                //noinspection ResultOfMethodCallIgnored
+                backup.renameTo(cached);
+            }
+            throw new IOException("Tidak bisa menyimpan cache server lengkap.");
+        }
+        deleteQuietly(backup);
+    }
+
+    // --- Utilitas ------------------------------------------------------
+
+    private static Set<String> entryNames(ZipFile zip) {
+        Set<String> names = new HashSet<String>();
+        Enumeration<? extends ZipEntry> e = zip.entries();
+        while (e.hasMoreElements()) {
+            names.add(e.nextElement().getName());
+        }
+        return names;
+    }
+
+    private static void writeEntry(ZipOutputStream zipOut, String name,
+            byte[] data) throws IOException {
+        ZipEntry entry = new ZipEntry(name);
+        entry.setTime(FIXED_ENTRY_TIME);
+        zipOut.putNextEntry(entry);
+        zipOut.write(data);
+        zipOut.closeEntry();
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } finally {
+            in.close();
+        }
+    }
+
+    static String sha256Hex(File file) throws IOException {
+        MessageDigest md = newSha256();
         InputStream in = new BufferedInputStream(new FileInputStream(file));
         try {
             byte[] buf = new byte[65536];
@@ -172,11 +755,44 @@ public final class ServerPackage {
         } finally {
             in.close();
         }
+        return hex(md.digest());
+    }
+
+    static String sha256Hex(byte[] data) {
+        return hex(newSha256().digest(data));
+    }
+
+    private static MessageDigest newSha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (Exception e) {
+            throw new IllegalStateException("SHA-256 tidak tersedia", e);
+        }
+    }
+
+    private static String hex(byte[] digest) {
         StringBuilder sb = new StringBuilder(64);
-        for (byte b : md.digest()) {
+        for (byte b : digest) {
             sb.append(String.format("%02x", b & 0xff));
         }
         return sb.toString();
+    }
+
+    private static void deleteQuietly(File file) {
+        if (file != null && file.isFile()) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
+    }
+
+    private static void closeQuietly(ZipFile zip) {
+        if (zip != null) {
+            try {
+                zip.close();
+            } catch (IOException ignored) {
+                // Penutupan gagal tidak mengubah hasil verifikasi.
+            }
+        }
     }
 
     private static void log(Listener listener, String message) {

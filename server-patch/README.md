@@ -625,3 +625,50 @@ apakah match di map selain Bermuda berjalan layak. Bila tampilan
 kartu rusak, `FF22_BR_MAPS=0` mengembalikan katalog lama tanpa build
 ulang. Berkas baru ini juga harus masuk manifest overlay aplikasi
 (`index.txt` count/hash) saat integrasi.
+
+## Audit map Purgatory (18 Des 2026)
+
+Kas melaporkan Purgatory belum bisa dipilih/dimainkan. Hasil audit
+berkas lokal — **nav tidak terbukti, jadi Purgatory tidak dipaksakan
+playable**:
+
+- ID/label tidak terbukti: `gamemode_and_map_config.txt` dan
+  `COW.proto` tidak memuat kata "Purgatory" sama sekali (`EMapName`
+  tanpa entri itu; `MapType` hanya Bermuda=1001, Paradise=3001,
+  Sonoran=4001). Satu-satunya kemunculan lokal adalah komentar di
+  server asli `src/db/manual.js` ("Bermuda/Purgatory/Kalahari map
+  shards") di sebelah kode map 3 → config 3001 dan map 4 → 4001,
+  jadi kandidatnya map 3 (Azores, `SCENE_PVP_AZORES`, nav klien
+  `PVP_Azores`, baris mode-1 `is_open=true`). Urutan komentar bukan
+  bukti label tampil dan `MapType_Paradise=3001` berlawanan arah,
+  jadi katalog tetap memakai label terbukti "Paradise".
+- Aset OBB tidak bisa diputuskan dari `obb-list.txt`: 33.963 entri
+  berupa berkas Data bernama hash + ±35 bundel bernama, tidak ada
+  yang bernama map/scene apa pun (Purgatory/Azores/Bermuda/scene/
+  optionalmap semuanya 0) — daftar itu tidak membuktikan scene ada
+  maupun tidak ada. Map 3 hanya ditawarkan klien sesudah terunduh
+  (dilaporkan lewat `available_maps`).
+- Match server hanya punya dunia Bermuda: simbol dunia satu-satunya
+  di `matchserver-symbols.txt` adalah `mustLoadWorldBermuda`,
+  `mustLoadBermudaColliders`, `bermudaNav`, `worldBermudaRaw`,
+  `worldBermudaCollidersRaw`, `bermudaGroundCM` (Azores/Sonoran/
+  Paradise/Shangrila/Purgatory/Kalahari = 0 di simbol dan string;
+  berkas dunia satu-satunya `world_bermuda.go`, kunci JSON
+  `bermuda`/`bermuda_ramps`/`bermuda_floors`). Spawn/loot/airline/
+  hotspot BR adalah data dunia Bermuda itu; tidak ada set
+  nav/collider/spawn/loot map 3.
+
+Jalur aman yang berlaku (dan kini dikunci tes): map 3 tampil di
+katalog BR/BR-Ranked berstatus `experimental` (`is_new`), tetapi
+dikeluarkan dari undian random dan dilaporkan `unsupported`
+(di-log `formMatch`), pilihan map-3-saja fallback ke Bermuda, dan
+tidak ada rule buat custom room BR map 3. Mengaktifkan sungguhan
+butuh data nav/collider/spawn/loot map 3 di match server + uji
+perangkat; sesudah itu cukup `FF22_SUPPORTED_MAPS=3` (mekanisme
+opt-in-nya sendiri teruji, bukan klaim map 3 bisa dimainkan).
+
+```text
+$ node tests/purgatory-map.test.js
+purgatory-map.test.js: ALL PASS
+  candidate=map3/Azores/3001 label=Paradise(proven) support=experimental catalogue=visible draw=excluded+unsupported fallback=1 roomRule=none optIn=FF22_SUPPORTED_MAPS=3
+```

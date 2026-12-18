@@ -288,3 +288,11 @@ cave CS yang membuka CS. `TRAIN_CAVE_SHA256` dan `TRAIN_SITES`
 CS saja terverifikasi ulang. Varian CS saja (tanpa cave
 training) tidak mendapat reseed bot — build final selalu
 training+CS. Belum uji perangkat.
+
+Audit item+skill (18 Des 2026): reset antar-ronde CS sudah benar
+(`equip_bot` mengisi `medkits=3`/`glooLeft=3`, `post_reset`
+menolkan timer heal/gloo/skill). Cave training berubah karena
+perbaikan respawn Training (isi ulang item + nol timer), jadi
+`TRAIN_CAVE_SHA256` dan kata `TRAIN_SITES` pri_faction/reseed
+diperbarui; rantai training->CS dari binary asli lolos +
+idempotent. Detail audit: `../training-patch/README.md`.

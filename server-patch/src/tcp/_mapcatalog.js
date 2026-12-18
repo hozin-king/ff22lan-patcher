@@ -23,10 +23,34 @@
  * the client config, so it is known but NOT a BR map here. Map 99 is
  * the client's Random pseudo-map, never a real scene.
  *
+ * Purgatory audit (18 Dec 2026): no local file proves that label.
+ * gamemode_and_map_config.txt and COW.proto contain no 'Purgatory'
+ * (EMapName has no such entry; MapType names only Bermuda=1001,
+ * Paradise=3001, Sonoran=4001), and obb-list.txt cannot settle scene
+ * presence either — its 33,963 entries are hash-named Data files plus
+ * ~35 named bundles, none named for any map/scene. The only local
+ * occurrence is a comment in the stock server's src/db/manual.js
+ * ('Bermuda/Purgatory/Kalahari map shards') next to code mapping
+ * map 3 -> config 3001 and map 4 -> config 4001, which makes map 3
+ * (Azores, SCENE_PVP_AZORES, client nav PVP_Azores) the *candidate*
+ * for Purgatory — but comment order is not proof of the display
+ * label, and MapType_Paradise=3001 points the other way, so the
+ * catalogue keeps the proven label and does not rename map 3.
+ *
  * Support honesty: only map 1 (Bermuda) is proven end-to-end — the
  * match server embeds Bermuda world/nav/colliders only
- * (mustLoadWorldBermuda / bermudaNav; no other map world exists in
- * libmatchserver). The other BR maps are client-known scenes that the
+ * (mustLoadWorldBermuda / mustLoadBermudaColliders / bermudaNav /
+ * worldBermudaRaw / worldBermudaCollidersRaw / bermudaGroundCM are
+ * the only world symbols in matchserver-symbols.txt; Azores/Sonoran/
+ * Paradise/Shangrila/Purgatory/Kalahari occur 0 times there and in
+ * matchserver-strings.txt, whose only world file is
+ * world_bermuda.go with json keys bermuda/bermuda_ramps/
+ * bermuda_floors; spawn/loot/airline/hotspot data is that Bermuda
+ * world). No nav/collider/spawn/loot set for map 3 (or any other BR
+ * map) is proven server-side, so none of them joins the random draw
+ * or the custom-room create rules until such data exists and is
+ * device-tested; FF22_SUPPORTED_MAPS remains the explicit opt-in.
+ * The other BR maps are client-known scenes that the
  * client only offers once downloaded (it reports them through
  * GroupOps available_maps; Kas's 'Pilih Map' screenshot shows Bermuda
  * selected + Paradise, i.e. map 3 downloaded on that device), but a

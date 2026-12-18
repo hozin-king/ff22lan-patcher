@@ -5,7 +5,8 @@
  * are always rebuilt from the profile.  The stock handler let any
  * ChooseSlots request overwrite those four entries. */
 
-const { requireAccount, buildSelectedItems } = require('./_shared');
+const { requireAccount } = require('./_shared');
+const { buildSelectedItemsFull } = require('./_selectedItems');
 const { normalizeAccountLoadout } = require('./_skillLoadout');
 
 function handleChooseSlots(reqObj, ctx) {
@@ -24,7 +25,7 @@ function handleChooseSlots(reqObj, ctx) {
   normalizeAccountLoadout(account);
   if (typeof ctx.savePlayer === 'function') ctx.savePlayer();
   ctx.logger.info(`[avatar] ChooseSlots uid=${account.uid} slots=${slots.length}`);
-  return { items: buildSelectedItems(account) };
+  return { items: buildSelectedItemsFull(account) };
 }
 
 module.exports = {
