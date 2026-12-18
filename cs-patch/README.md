@@ -34,15 +34,29 @@ idempoten (output sama dengan input).
 - `MATCH_BR_BOT_DIFFICULTY` — mengatur AI bot CS: `-1` membuat bot diam
   (step mati, relay tetap jalan), `0` ke atas aktif. Nilai ini juga
   dipakai bot BR/training.
-- `MATCH_BOT` tidak wajib untuk CS: target spawn dipaksa lokal khusus CS
-  lalu dibatasi total 8 peserta. BR asli tidak berubah.
+- `MATCH_BOT` tidak wajib untuk CS: target spawn dipaksa lokal khusus CS.
+  BR asli tidak berubah.
 
 ## Perilaku yang dibangun
 
-- Saat `setupMatch`, bot di-spawn sampai total peserta 8 (satu manusia →
-  7 bot), faction diremap ke 1/2 untuk mengisi kekurangan tiap tim
-  sampai 4, ent di-rekey menjadi `(faction << 24) | slot` sebelum
-  join/PRI dikirim, dan map HP/status ditulis ulang dengan ent baru.
+- Saat `setupMatch`, CS selalu men-spawn 7 bot (bukan `8 - sesi`, yang
+  membuat tim kurang dari 4v4 bila ada sesi ekstra/duplikat saat setup).
+  Faction bot diisi ke tim yang totalnya paling kecil, sehingga satu
+  manusia + 7 bot berakhir tepat 4 lawan 4 dari faction mana pun.
+  Ent di-rekey menjadi `(faction << 24) | slot` sebelum join/PRI
+  dikirim, dan map HP/status ditulis ulang dengan ent baru.
+- Friendly-fire mati di CS: gerbang di awal `applyDamage` menolak
+  damage antar ent se-faction (penyerang bukan 0, bukan diri sendiri,
+  faction byte ent sama dan nonzero). Akar masalahnya: `applyDamage`
+  asli tidak punya cek friendly — HP dikurang sebelum cek faction
+  untuk kredit/ShowDamage, jadi tembakan teammate yang nyasar/salah
+  target tetap melukai. Target AI sendiri sudah cek faction
+  (`findBRBotTarget.func1`, `notifyBRBotAttacked`).
+- Spectator sesudah mati: `spectateFor` versi CS mencari session
+  hidup se-faction, lalu bot hidup se-faction, lalu session/bot
+  faction lawan. Asli hanya mencari session + bot fallback, sehingga
+  pemain solo yang mati menerima target penonton 0 dan tidak bisa
+  jadi penonton.
 - Bot ditempatkan di titik spawn arena tim masing-masing (arena CS aktif
   di `Match+0x130`) dengan offset formasi kecil, menghadap spawn lawan,
   diberi senjata primary dataID 2 + close dataID 3, vest 301, helmet
@@ -66,13 +80,14 @@ idempoten (output sama dengan input).
 
 ## Mekanisme patch
 
-- 26 situs patch 4-byte (gerbang spawn/step/relay/join/equip, phase
+- 28 situs patch 4-byte (gerbang spawn/step/relay/join/equip, phase
   lokal, cap/target spawn, spawn di setup, tekan fallback, reset
-  antar-ronde, retire, bind PRI admitFirst).
+  antar-ronde, retire, bind PRI admitFirst, gerbang friendly-fire
+  `applyDamage`, spectator `spectateFor`).
 - Cave kode di VA `0x592600` (file offset `0x582600`), sesudah cave
   training di `0x590600`; segmen LOAD R E diperluas
-  `filesz/memsz` menjadi `0x584600`. Ukuran cave: 4824 byte (CS saja),
-  4760 byte (training+CS), cadangan region `0x2000`.
+  `filesz/memsz` menjadi `0x584600`. Ukuran cave: 5328 byte (CS saja),
+  5256 byte (training+CS), cadangan region `0x2000`.
 
 ## Batas jujur / belum terbukti
 
@@ -97,11 +112,19 @@ idempoten (output sama dengan input).
   `game_mode=15`) disimpulkan dari disassembly, belum terbukti di
   perangkat.
 
+- Visibilitas ronde 2+: klien menghapus avatar bot yang mati
+  (`PlayerDead`); `NotifyRevive` saja tidak membuat avatar lagi,
+  sehingga musuh tak terlihat tetapi tetap menembak. Antar-ronde
+  (`post_banner`) dan awal fight ronde >=2 (`start_fight`) kini
+  mengirim ulang `PlayerJoin` semua bot (`sendBRBotJoinsTo`, cmd
+  0x65 — mekanisme yang sama dengan `respawnBot` bawaan) + PRI +
+  equip, sesudah posisi/HP/life direset ke spawn sisi sendiri.
+
 ## Verifikasi yang sudah dilakukan
 
 - Skrip menolak binary rusak/sebagian terpatch (exit 1).
 - Idempotensi kedua varian: output kedua identik byte-per-byte (`cmp`).
-- Diff terhadap input hanya pada PHDR LOAD R E, 26 situs patch, dan
+- Diff terhadap input hanya pada PHDR LOAD R E, 29 situs patch, dan
   region cave.
 - Disassembly Capstone atas cave dan situs patch: tidak ada instruksi
   invalid selain konstanta double di ekor cave; cabang kondisional dan
@@ -110,6 +133,6 @@ idempoten (output sama dengan input).
   sebelum hasil final dibuat).
 - SHA-256 hasil final:
   - `libmatchserver-cs.so`:
-    `c588c710731efa1fdbf5b9971443b65ff65a29f752b8462a265068ebc54781e4`
+    `b2d0401d20adf3d294d5948a21c55102cccbaf1542b4ae6255df20457cbfea09`
   - `libmatchserver-training-cs.so`:
-    `0e6c45c32946b883f3e9cb62303c43935a7ecc9d4a554fec86247a060e0ac316`
+    `3babfd18be834158d4882d3ed3a8f17cf1d9cffb03c7e204189d67d348fad15d`

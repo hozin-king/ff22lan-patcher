@@ -36,7 +36,7 @@ function roundTrip(typeName, obj) {
   const modes = res.opening_info_list.gameOpeningInfos;
   assert.strictEqual(modes.length, 6, 'catalogue has 6 entries');
   const keys = modes.map((m) => `${m.map_id}/${m.game_mode}/${m.match_mode}`);
-  assert.deepStrictEqual(keys, ['1/1/2', '1/1/1', '1/15/1', '7/23/5', '11/43/1', '1/15/6']);
+  assert.deepStrictEqual(keys, ['1/1/2', '1/1/1', '1/15/6', '1/15/1', '11/43/1', '7/23/5']);
   const lw = modes[4];
   assert.strictEqual(lw.tips, 'Lone Wolf');
   assert.strictEqual(lw.player_count_limit, '1');

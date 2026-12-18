@@ -9,8 +9,9 @@
         android:targetSdkVersion="34" />
 
     <application
-        android:label="FF22LAN Patcher"
-        android:icon="@android:drawable/sym_def_app_icon"
+        android:label="Universal Patcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.Light"
         android:allowBackup="false"
         android:largeHeap="true">

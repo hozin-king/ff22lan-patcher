@@ -1,17 +1,19 @@
-# FF22LAN Patcher
+# Universal Patcher
 
-Aplikasi Android kecil gaya LSPatch, Java murni, tanpa Gradle.
-Memilih APK FF22LAN dan lokasi output lewat SAF, lalu:
+Aplikasi Android kecil gaya LSPatch modular, Java murni, tanpa Gradle.
+Logo/ikon adaptive terpasang dari `res/`. Memilih APK dan lokasi output
+lewat SAF, lalu modul yang cocok dipilih otomatis:
 
 Fitur hasil patch: auto-login offline, guild + 20 player dummy,
 V-Badge/Unlock-All otomatis, bot dummy training (bergerak, menembak,
 respawn) dengan pilihan kesulitan **Diam / Santai / Normal / Brutal**.
 
-1. **Validasi** — pindai header lokal ZIP secara streaming; cek nama entri
-   (tolak `..`, path absolut, backslash), entri wajib
-   (`AndroidManifest.xml`, `classes.dex`), dan package dari binary
-   `AndroidManifest.xml` (harus `com.smokeydev.ff22lan`, atau
-   `com.dts.freefireth` dengan peringatan).
+1. **Identitas + modul** — hash SHA-256 APK utuh, parse package/
+   versionName/versionCode dari atribut binary `AndroidManifest.xml`,
+   pindai struktur/hash entri inti, lalu pilih tepat satu modul dari
+   `core/module/ModuleRegistry`. Modul pertama hanya menerima FF22LAN
+   1.70.0 arm64 yang terbukti; package/versi lain ditolak tanpa mengubah
+   APK. Format: `../docs/MODULE_FORMAT.md`.
 2. **Salin streaming** semua entri (STORED disalin apa adanya, DEFLATED
    di-inflate lalu di-deflate ulang), membuang tanda tangan lama
    `META-INF/MANIFEST.MF`, `*.SF`, `*.RSA`, `*.DSA`, `*.EC`
@@ -54,13 +56,17 @@ app-src/
     core/PatcherCore.java        # validasi + salin ZIP streaming + alignment
     core/MatchServerPatches.java # DAFTAR PATCH BYTE terpusat (ganti di sini)
     core/ApkSignerV2.java        # signer v2 murni Java
+    core/module/                 # registry + deskriptor modul per app/versi
+  res/                           # logo adaptive icon Universal Patcher
   assets/patch/
     classes3.dex           # payload = ../classes3-patched.dex (sinkron saat build)
     keystore.p12           # RSA 2048, alias ff22patch, pass ff22lan-patch
     ff22patch/**           # overlay server = ../server-patch/src/** + index.txt
   test/
     TestMain.java          # uji logika di JVM desktop
-    make_synthetic_mini.py # APK mini sintetis dari mini.apk
+    ModuleRegistryTest.java # cocok/tolak/ambigu + AXML nyata opsional
+    run-module-tests.sh     # jalankan tes registry modular
+    make_synthetic_mini.py # APK mini lama; kini sengaja ditolak modul strict
 ```
 
 Inti (`core/`) tidak bergantung pada Android sehingga logika zip/sign

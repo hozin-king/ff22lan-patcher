@@ -1,6 +1,13 @@
-# FF22LAN Patcher
+# Universal Patcher
 
-Patcher kecil gaya LSPatch untuk APK FF22LAN (Free Fire 1.70.0 LAN/offline).
+![Logo Universal Patcher](branding/patcher-logo.png)
+
+Patcher kecil gaya LSPatch dengan modul per aplikasi/versi. APK dikenali
+dari package, versionName, versionCode, SHA-256 APK, hash entri inti, dan
+struktur entri; modul yang tidak cocok atau ambigu ditolak tanpa mengubah
+APK. Modul pertama adalah FF22LAN (Free Fire 1.70.0 LAN/offline). Format
+dan cara menambah modul: [docs/MODULE_FORMAT.md](docs/MODULE_FORMAT.md).
+
 Pilih APK asli di perangkat, patcher menyisipkan patch dan menghasilkan APK
 terpatch siap pasang — tanpa unduh ulang game besar, tanpa unggah APK ke mana pun.
 
@@ -8,6 +15,10 @@ terpatch siap pasang — tanpa unduh ulang game besar, tanpa unggah APK ke mana 
 
 - Auto-login offline: tanpa layar username/password, profil lokal dibuat/dimuat otomatis.
 - V-Badge + Unlock-All aktif otomatis tanpa kode redeem.
+- Kode redeem lokal `DIAMOND3LV47` di portal redeem (tab "Diamond 3 + Lv.47"):
+  menaikkan rank BR ke minimal Diamond III (2900 RP) dan level ke minimal 47.
+  Idempotent, tidak pernah menurunkan rank/level yang sudah lebih tinggi,
+  dan tersinkron ke profile LAN (revision naik, snapshot basi tidak menimpa).
 - 20 player dummy + 4 guild dummy aktif: online bergiliran, leaderboard/guild bergerak,
   friend request, like berkala, invite grup/room, guild news/applicant, mail, marquee.
 - Chat global hidup: 20 dummy chat bergiliran bahasa Indonesia (±1 pesan/45 detik),

@@ -51,12 +51,16 @@ jar cf "$BUILD/app.jar" -C "$BUILD/classes" .
 "$BT/d8" --release --min-api 26 --lib "$ANDROID_JAR" \
     --output "$BUILD/dex" "$BUILD/app.jar"
 
-echo "== aapt2 link (manifest + assets) =="
+echo "== aapt2 compile resources (logo/ikon) =="
+"$BT/aapt2" compile --dir "$APP_SRC/res" -o "$BUILD/res.zip"
+
+echo "== aapt2 link (manifest + resources + assets) =="
 "$BT/aapt2" link \
     -o "$BUILD/patcher-unsigned.apk" \
     -I "$ANDROID_JAR" \
     --manifest "$APP_SRC/AndroidManifest.xml" \
     -A "$APP_SRC/assets" \
+    "$BUILD/res.zip" \
     --min-sdk-version 26 \
     --target-sdk-version 34 \
     --version-code 1 \

@@ -16,6 +16,14 @@ Patch libmatchserver.so (Go arm64, simbol utuh) secara per-gerbang:
 * postBannerEdge me-reset HP/status/posisi/state bot ke arena baru
   dan menyiarkan NotifyRevive + PRI + equip.
 * manusia yang join terlambat menggantikan satu bot faction yang sama.
+* fill pasti: CS selalu spawn 7 bot (bukan 8-sesi), faction bot diisi
+  ke tim yang totalnya paling kecil -> 4 lawan 4 untuk 1 manusia,
+  retire se-faction menjaga 4v4 saat manusia lain join.
+* friendly-fire mati di CS: applyDamage menolak damage antar ent
+  se-faction (penyerang != korban, faction byte ent sama & nonzero).
+* spectator CS: spectateFor versi CS mencari session/bot hidup
+  se-faction dulu, lalu faction lawan (asli hanya session+fallback,
+  sehingga pemain solo yang mati tidak dapat target penonton).
 
 Dua varian input diterima:
   1. binary asli          -> hasil CS-only
@@ -56,12 +64,13 @@ NEW_FILESZ = 0x584600
 
 F = dict(
     spawnBRBots=0x4eb890, retireOneBRBot=0x4ecbe0,
-    sendBRBotEquipsTo=0x4ec7f0, faceToward=0x52c250,
+    sendBRBotEquipsTo=0x4ec7f0, sendBRBotJoinsTo=0x4ec5e0,
+    startFight=0x51fa20, faceToward=0x52c250,
     yawByte=0x5287d0, notifyRevive=0x4d1b60, playerDead=0x4cb3c0,
     sendVarAll=0x51dc90, priPayload=0x5024f0,
     postBannerEdge=0x520f30,
     mapassign_fast32=0x1a840, mapdelete_fast32=0x1ac50,
-    gcWriteBarrier2=0x9b690,
+    gcWriteBarrier2=0x9b690, mapaccess1_fast32=0x1a550,
 )
 CFG_TARGET = 0x1195fa8        # target bot BR (int64)
 CFG_DIFFICULTY = 0x1195fb0    # brBotDifficulty (int64)
@@ -169,8 +178,8 @@ class Asm:
     def addshift(self, rd, rn, rm, sh):
         self.emit(0x8B000000 | (rm << 16) | (sh << 10) | (rn << 5) | rd)
     def ubfx(self, rd, rn, lsb, width):
-        # ubfx x: immr = (-lsb) mod 64, imms = width-1
-        self.emit(0xD3400000 | (((-lsb) % 64) << 16) | ((width - 1) << 10)
+        # ubfx x (UBFM): immr = lsb, imms = lsb+width-1
+        self.emit(0xD3400000 | (lsb << 16) | ((lsb + width - 1) << 10)
                   | (rn << 5) | rd)
     def fmovd(self, rd, rn): self.emit(0x1E604000 | (rn << 5) | rd)
     def fadd(self, rd, rn, rm): self.emit(0x1E602800 | (rm << 16) | (rn << 5) | rd)
@@ -365,7 +374,11 @@ def build_cave(has_training):
     a.movx(1, 42)
     a.b(0x4eb8c0)
 
-    # ---------- cap total peserta CS = 8 ----------
+    # ---------- fill CS pasti 7 bot ----------
+    # Asli: jumlah bot = cap - len(sessions). Sesi ekstra/duplikat saat
+    # setup membuat bot kurang dari 7 (tim tidak 4v4 di perangkat).
+    # CS: cap = 7 + len(sessions) sehingga bot selalu 7; manusia yang
+    # join terlambat me-retire bot se-faction (total kembali 8).
     a.label('spawn_cap')                  # ganti cmp x1,#60 di 0x4eb8d4
     is_cs(0, uniq('spawn_cap'))
     a.tbnz(16, 0, 'spawn_cap_cs')
@@ -374,10 +387,10 @@ def build_cave(has_training):
         a.b(0x4eb8d8)                     # mov x3,#60; csel
     delegate_or_original('spawn_cap', cap_orig)
     a.label('spawn_cap_cs')
-    a.movx(1, 8)
-    a.movx(3, 8)
+    a.addi(1, 2, 7)                       # x2 = len(sessions)
+    a.movr(3, 1)
     a.cmpr(1, 3)
-    a.b(0x4eb8dc)                         # csel x1,x3,x1,gt -> 8
+    a.b(0x4eb8dc)                         # csel -> 7+sesi; sub sesi -> 7
 
     # ---------- roam/zone goal CS: tengah arena + sebaran kecil ----------
     def nav_goal(name, entry, train_name):
@@ -545,14 +558,18 @@ def build_cave(has_training):
     a.strx(16, SP, 0x90)
     a.cmpiw(16, 1)
     a.bcond(EQ, 'place_f1')
-    # faction 2: base spawnA (+0x148), target spawnB (+0x160)
-    a.ldrd(0, 0, 0x148); a.ldrd(1, 0, 0x150); a.ldrd(2, 0, 0x158)
-    a.ldrd(3, 0, 0x160); a.ldrd(4, 0, 0x168); a.ldrd(5, 0, 0x170)
-    a.b('place_have')
-    a.label('place_f1')
-    # faction 1: base spawnB, target spawnA (sesuai csArena.spawnFor)
+    # csArena.spawnFor(teamIndex=faction-1): faction 1 -> spawnA
+    # (+0x148) hadap spawnB; faction 2 -> spawnB (+0x160) hadap
+    # spawnA. (Versi lama tertukar: bot teammate spawn di sisi
+    # musuh dan bot musuh di sisi pemain.)
+    # faction 2: base spawnB, target spawnA
     a.ldrd(0, 0, 0x160); a.ldrd(1, 0, 0x168); a.ldrd(2, 0, 0x170)
     a.ldrd(3, 0, 0x148); a.ldrd(4, 0, 0x150); a.ldrd(5, 0, 0x158)
+    a.b('place_have')
+    a.label('place_f1')
+    # faction 1: base spawnA, target spawnB
+    a.ldrd(0, 0, 0x148); a.ldrd(1, 0, 0x150); a.ldrd(2, 0, 0x158)
+    a.ldrd(3, 0, 0x160); a.ldrd(4, 0, 0x168); a.ldrd(5, 0, 0x170)
     a.label('place_have')
     a.strd(0, SP, 0x78); a.strd(1, SP, 0x80); a.strd(2, SP, 0x88)
     a.strd(3, SP, 0x60); a.strd(4, SP, 0x68); a.strd(5, SP, 0x70)
@@ -684,6 +701,34 @@ def build_cave(has_training):
     a.unframe(0x50)
     a.ret()
 
+
+    # send_joins_all(x0=m): PlayerJoin semua bot ke tiap session.
+    # Wajib antar-ronde: klien menghapus avatar bot yang mati (PlayerDead);
+    # NotifyRevive saja tidak membuat avatar lagi -> musuh tak terlihat
+    # tetapi tetap menembak di ronde 2+. PlayerJoin (cmd 0x65, sama seperti
+    # respawnBot bawaan) membuat ulang avatar di posisi spawn baru.
+    a.label('send_joins_all')
+    a.frame(0x50)
+    a.strx(0, SP, 0x38)
+    a.strx(31, SP, 0x30)                  # i
+    a.label('joins_loop')
+    a.ldrx(0, SP, 0x38)
+    a.ldrx(1, SP, 0x30)
+    a.ldrx(2, 0, 0x10)                    # sessions len
+    a.cmpr(1, 2)
+    a.bcond(GE, 'joins_done')
+    a.ldrx(2, 0, 0x8)                     # sessions ptr
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(1, 2, 0)
+    a.bl(F['sendBRBotJoinsTo'])
+    a.ldrx(1, SP, 0x30)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x30)
+    a.b('joins_loop')
+    a.label('joins_done')
+    a.unframe(0x50)
+    a.ret()
+
     # count_humans(x0=m) -> x0=h1, x1=h2 (tanpa call, frame sendiri)
     a.label('count_humans')
     a.ldrx(2, 0, 0x8)
@@ -715,7 +760,7 @@ def build_cave(has_training):
     # ================= setupMatch: spawn + fixup =================
     # Mengganti mov x2,#1 di 0x51c268; x0=m. Kembali ke 0x51c270
     # dengan ronde=1 sudah ditulis dan x0=m.
-    # frame 0xa0: 88=m 80=i 78=need1 70=need2 68=ord1 60=ord2
+    # frame 0xa0: 88=m 80=i 68=ord1 60=ord2
     #             58=bot 50=faction 48=ordinal 40=oldent 38=newent
     a.label('setup_spawn')
     a.frame(0xa0)
@@ -726,26 +771,8 @@ def build_cave(has_training):
     a.bl(F['spawnBRBots'])
     a.ldrx(0, SP, 0x88)
     a.bl('count_humans')                  # x0=h1 x1=h2
-    a.strx(0, SP, 0x68)                   # ord1 = h1
-    a.strx(1, SP, 0x60)                   # ord2 = h2
-    a.cmpi(0, 4)
-    a.bcond(GE, 'setup_need1_zero')
-    a.movx(16, 4)
-    a.subreg(16, 16, 0)
-    a.strx(16, SP, 0x78)
-    a.b('setup_need2')
-    a.label('setup_need1_zero')
-    a.strx(31, SP, 0x78)
-    a.label('setup_need2')
-    a.cmpi(1, 4)
-    a.bcond(GE, 'setup_need2_zero')
-    a.movx(16, 4)
-    a.subreg(16, 16, 1)
-    a.strx(16, SP, 0x70)
-    a.b('setup_loop_init')
-    a.label('setup_need2_zero')
-    a.strx(31, SP, 0x70)
-    a.label('setup_loop_init')
+    a.strx(0, SP, 0x68)                   # ord1 = total faction 1 (h1)
+    a.strx(1, SP, 0x60)                   # ord2 = total faction 2 (h2)
     a.strx(31, SP, 0x80)                  # i = 0
     a.label('setup_loop')
     a.ldrx(0, SP, 0x88)
@@ -757,18 +784,13 @@ def build_cave(has_training):
     a.addshift(2, 2, 1, 3)
     a.ldrx(2, 2, 0)
     a.strx(2, SP, 0x58)                   # bot
-    # faction: isi need1 dulu, lalu need2, sisanya bergantian
-    a.ldrx(16, SP, 0x78)
-    a.cmpr(1, 16)
-    a.bcond(LT, 'setup_f1')
-    a.ldrx(17, SP, 0x70)
-    a.addreg(16, 16, 17)
-    a.cmpr(1, 16)
-    a.bcond(LT, 'setup_f2')
-    a.ubfx(16, 1, 0, 1)
-    a.addi(16, 16, 1)
-    a.strx(16, SP, 0x50)
-    a.b('setup_ord')
+    # faction: selalu ke tim yang totalnya paling kecil (seri -> 1).
+    # 1 manusia + 7 bot berakhir tepat 4 lawan 4 dari faction mana pun.
+    a.ldrx(16, SP, 0x68)
+    a.ldrx(17, SP, 0x60)
+    a.cmpr(16, 17)
+    a.bcond(LE, 'setup_f1')
+    a.b('setup_f2')
     a.label('setup_f1')
     a.movx(16, 1)
     a.strx(16, SP, 0x50)
@@ -898,11 +920,44 @@ def build_cave(has_training):
     a.b('post_loop')
     a.label('post_broadcast')
     a.ldrx(0, SP, 0x88)
+    a.bl('send_joins_all')
+    a.ldrx(0, SP, 0x88)
     a.bl('broadcast_pri')
     a.ldrx(0, SP, 0x88)
     a.bl('send_equips_all')
     a.label('post_done')
     a.unframe(0xa0)
+    a.ret()
+
+
+    # ================= awal fight: broadcast ulang visibilitas =================
+    # Mengganti bl startFight di 0x5203d8; args x0=m, x1..x3 waktu.
+    # Ronde >=2: kirim ulang PlayerJoin+PRI+equip sesudah startFight asli,
+    # berjaga-jaga transisi banner/buy menghapus avatar bot di klien.
+    a.label('start_fight')
+    a.frame(0x60)
+    a.strx(0, SP, 0x48)
+    a.strx(1, SP, 0x40)
+    a.strx(2, SP, 0x38)
+    a.strx(3, SP, 0x30)
+    a.bl(F['startFight'])
+    a.ldrx(0, SP, 0x48)
+    is_cs(0, uniq('fight'))
+    a.tbz(16, 0, 'fight_done')
+    a.ldrx(0, SP, 0x48)
+    a.ldrx(16, 0, 0x580)
+    a.cbz(16, 'fight_done')
+    a.ldrx(16, 0, 0x70)                  # ronde
+    a.cmpi(16, 2)
+    a.bcond(LT, 'fight_done')
+    a.ldrx(0, SP, 0x48)
+    a.bl('send_joins_all')
+    a.ldrx(0, SP, 0x48)
+    a.bl('broadcast_pri')
+    a.ldrx(0, SP, 0x48)
+    a.bl('send_equips_all')
+    a.label('fight_done')
+    a.unframe(0x60)
     a.ret()
 
     # ================= retire bot se-faction =================
@@ -1013,6 +1068,149 @@ def build_cave(has_training):
     a.unframe(0xa0)
     a.ret()
 
+    # ================= friendly-fire CS mati =================
+    # Mengganti instruksi pertama applyDamage (0x506070).
+    # x0=m w1=korban w2=penyerang w3=damage w4=jenis.
+    # Asli tidak punya cek friendly sama sekali: HP dikurang sebelum
+    # cek faction untuk kredit/ShowDamage, jadi tembakan nyasar atau
+    # target bot yang salah faction tetap melukai teammate.
+    a.label('ff_guard')
+    is_cs(0, uniq('ff_guard'))
+    a.tbz(16, 0, 'ff_orig')
+    a.cbz(2, 'ff_orig')                   # penyerang 0 = zona/sistem
+    a.cmprw(1, 2)
+    a.bcond(EQ, 'ff_orig')                # damage diri sendiri boleh
+    a.ubfx(16, 1, 24, 8)                 # faction korban dari ent
+    a.cbz(16, 'ff_orig')
+    a.ubfx(17, 2, 24, 8)                 # faction penyerang dari ent
+    a.cmpr(16, 17)
+    a.bcond(NE, 'ff_orig')
+    a.ret()                               # se-faction: damage ditolak
+    a.label('ff_orig')
+    a.emit(0xF9400B90)                    # ldr x16,[x28,#0x10] asli
+    a.b(0x506074)
+
+    # ================= spectator CS termasuk bot =================
+    # Mengganti instruksi pertama spectateFor (0x509090).
+    # x0=m w1=ent yang mati. Asli hanya mencari session hidup
+    # se-faction, fallback bot, lalu session faction lawan; bot BR
+    # tidak pernah dipertimbangkan, jadi pemain solo CS yang mati
+    # menerima target penonton 0. Versi CS: session se-faction,
+    # bot se-faction, session lawan, bot lawan (yang hidup saja).
+    # frame 0x80: 68=m 60=dead 58=wanted 50=pass 48=i 40=cand
+    a.label('spectate_entry')
+    is_cs(0, uniq('spectate'))
+    a.tbz(16, 0, 'spectate_orig')
+    a.frame(0x80)
+    a.strx(0, SP, 0x68)
+    a.strw(1, SP, 0x60)
+    a.ubfx(16, 1, 24, 8)
+    a.strx(16, SP, 0x58)                  # wanted = faction yang mati
+    a.strx(31, SP, 0x50)                  # pass = 0
+    a.label('spectate_pass')
+    a.strx(31, SP, 0x48)                  # i = 0 (session)
+    a.label('spectate_sess_loop')
+    a.ldrx(0, SP, 0x68)
+    a.ldrx(1, SP, 0x48)
+    a.ldrx(2, 0, 0x10)                    # sessions len
+    a.cmpr(1, 2)
+    a.bcond(GE, 'spectate_bots_init')
+    a.ldrx(2, 0, 0x8)                     # sessions ptr
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.cbz(2, 'spectate_sess_next')
+    a.ldrw(3, 2, 0x188)                   # ent session
+    a.strw(3, SP, 0x40)
+    a.ldrw(4, SP, 0x60)
+    a.cmprw(3, 4)
+    a.bcond(EQ, 'spectate_sess_next')
+    a.ldrb(3, 2, 0x191)                   # faction session
+    a.ldrx(4, SP, 0x58)
+    a.cmpr(3, 4)
+    a.bcond(NE, 'spectate_sess_next')
+    a.b('spectate_alive')
+    a.label('spectate_sess_next')
+    a.ldrx(1, SP, 0x48)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x48)
+    a.b('spectate_sess_loop')
+    a.label('spectate_bots_init')
+    a.strx(31, SP, 0x48)                  # i = 0 (bot)
+    a.label('spectate_bot_loop')
+    a.ldrx(0, SP, 0x68)
+    a.ldrx(1, SP, 0x48)
+    a.ldrx(2, 0, 0x580)                   # brBots len
+    a.cmpr(1, 2)
+    a.bcond(GE, 'spectate_next_pass')
+    a.ldrx(2, 0, 0x578)                   # brBots ptr
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.cbz(2, 'spectate_bot_next')
+    a.ldrw(3, 2, 0)                       # ent bot
+    a.strw(3, SP, 0x40)
+    a.ldrw(4, SP, 0x60)
+    a.cmprw(3, 4)
+    a.bcond(EQ, 'spectate_bot_next')
+    a.ldrb(3, 2, 5)                       # faction bot
+    a.ldrx(4, SP, 0x58)
+    a.cmpr(3, 4)
+    a.bcond(NE, 'spectate_bot_next')
+    a.b('spectate_alive_bot')
+    a.label('spectate_bot_next')
+    a.ldrx(1, SP, 0x48)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x48)
+    a.b('spectate_bot_loop')
+    # cek hidup kandidat di [sp,#0x40]; session dan bot beda jalur
+    # lanjut karena loop-nya beda, jadi dua label masuk.
+    a.label('spectate_alive')
+    a.movx(16, 0)                         # penanda: dari session
+    a.b('spectate_alive_check')
+    a.label('spectate_alive_bot')
+    a.movx(16, 1)                         # penanda: dari bot
+    a.label('spectate_alive_check')
+    a.strx(16, SP, 0x38)
+    a.adrp(0, TYPE_LIFE)
+    a.addi(0, 0, TYPE_LIFE & 0xFFF)
+    a.ldrx(3, SP, 0x68)
+    a.ldrx(1, 3, 0x3d0)                   # life map
+    a.ldrw(2, SP, 0x40)
+    a.bl(F['mapaccess1_fast32'])
+    a.ldrb(3, 0, 0)
+    a.cbnz(3, 'spectate_dead_cand')
+    a.ldrw(0, SP, 0x40)                   # target penonton ditemukan
+    a.unframe(0x80)
+    a.ret()
+    a.label('spectate_dead_cand')
+    a.ldrx(16, SP, 0x38)
+    a.cbnz(16, 'spectate_bot_next')
+    a.b('spectate_sess_next')
+    a.label('spectate_next_pass')
+    a.ldrx(16, SP, 0x50)
+    a.cbnz(16, 'spectate_none')           # pass lawan sudah dicoba
+    a.ldrw(16, SP, 0x60)
+    a.ubfx(16, 16, 24, 8)
+    a.cmpi(16, 1)
+    a.bcond(EQ, 'spectate_want2')
+    a.cmpi(16, 2)
+    a.bcond(NE, 'spectate_none')
+    a.movx(16, 1)
+    a.b('spectate_set_wanted')
+    a.label('spectate_want2')
+    a.movx(16, 2)
+    a.label('spectate_set_wanted')
+    a.strx(16, SP, 0x58)
+    a.movx(16, 1)
+    a.strx(16, SP, 0x50)
+    a.b('spectate_pass')
+    a.label('spectate_none')
+    a.movr(0, 31)
+    a.unframe(0x80)
+    a.ret()
+    a.label('spectate_orig')
+    a.emit(0xF9400B90)                    # ldr x16,[x28,#0x10] asli
+    a.b(0x509094)
+
     # ---------- konstanta double ----------
     while (a.pc - CAVE_VA) % 8:
         a.nop()
@@ -1071,8 +1269,11 @@ def sites(labels):
         0x51d74c: ('01845039', b(0x51d74c, 'gate_run')),
         0x51fd50: ('900b40f9', b(0x51fd50, 'fallback_entry')),
         0x520448: ('ba020094', bl(0x520448, 'post_banner')),
+        0x5203d8: ('92fdff97', bl(0x5203d8, 'start_fight')),
         0x522494: ('02845039', b(0x522494, 'gate_takeover')),
         0x5224b0: ('02a45039', b(0x5224b0, 'phase_takeover')),
+        0x506070: ('900b40f9', b(0x506070, 'ff_guard')),
+        0x509090: ('900b40f9', b(0x509090, 'spectate_entry')),
     }
 
 

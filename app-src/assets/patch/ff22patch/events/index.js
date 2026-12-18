@@ -1,7 +1,15 @@
 'use strict';
 
 const eventsConfig = require('../../config/events.json');
-const { resolveRankSeason, normalizeAccountRank, todayUtcKey } = require('../db/rank');
+const {
+  resolveRankSeason,
+  normalizeAccountRank,
+  todayUtcKey,
+  BR_RANK_TIERS,
+  computeRankFromPoints,
+  ensureAccountRankSeason
+} = require('../db/rank');
+const { minExpForLevel, levelForExp, ensureProgressiveLevel } = require('../db/level');
 const player = require('../db/player');
 const accountsDb = require('../db/accounts');
 const {
@@ -539,6 +547,9 @@ function listRedeemPlayers() {
             uid: Number(s.uid || r.account_id),
             nickname: String(s.nickname || `Player_${r.account_id}`),
             level: Number(s.level || 1),
+            rank: Number(s.rank || 1),
+            ranking_points: Number(s.ranking_points || 1000),
+            diamond3lv47_redeemed: !!s.diamond3lv47_redeemed_at,
             v_badge: !!s.v_badge,
             all_items_unlocked: !!s.all_items_unlocked
           };
@@ -721,9 +732,139 @@ async function redeemUnlockAllCode(playerKey, code) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Local redeem code: DIAMOND3LV47 -> BR rank Diamond III + account Level 47.
+//
+// Mapping is derived, not invented:
+//  - src/db/rank.js BR_RANK_TIERS: Diamond III = rank 17, 2900..3049
+//    ranking_points (client 1.70.0 LadderConfigDataManager ids 1..19).
+//    normalizeAccountRank()/GetLoginData derive the shown rank from
+//    ranking_points, so the points floor is what must be raised; `rank`
+//    and the max_* mirrors are kept consistent with it.
+//  - src/db/level.js LEVEL_MIN_EXP (client Config/LevelExp): Level 47
+//    starts at exp 215368. ensureProgressiveLevel() recomputes `level`
+//    from `exp` on login/grant, so exp is raised to the Level-47 floor
+//    and `level` is re-derived -- setting level alone would be undone.
+// Idempotent and never lowers: both targets are floors (max semantics).
+// A second redeem is a successful no-op; if a later season soft-reset
+// drops the rank again, redeeming once more restores the floor.
+// Persistence/sync: player.save() writes accounts.state JSON in lan.db
+// (level column denormalised by player.save). The LAN profile snapshot
+// (src/lan/profiles.js currentSnapshot) hashes publicProfile(state);
+// the changed hash bumps lan_profiles.revision on the next /lan/sync so
+// the phone collects this state, and admit() refuses to overwrite a
+// host state whose hash no longer matches (conflict), so a stale phone
+// snapshot cannot roll the redeem back.
+// ---------------------------------------------------------------------------
+const DIAMOND3LV47_CODE = 'DIAMOND3LV47';
+const DIAMOND3LV47_TARGET_LEVEL = 47;
+const DIAMOND3_TIER = BR_RANK_TIERS.find((t) => t.name === 'Diamond III')
+  || { rank: 17, name: 'Diamond III', minPoints: 2900 };
+
+function applyDiamond3Lv47(account, nowMs = Date.now()) {
+  if (!account) return null;
+  // Roll the rank season / level migration first, so a pending season
+  // soft-reset cannot wipe the raise on the next login.
+  ensureAccountRankSeason(account, nowMs);
+  ensureProgressiveLevel(account);
+
+  const levelBefore = Math.max(1, Math.trunc(Number(account.level || 1)));
+  const pointsBefore = Math.max(1000, Math.trunc(Number(account.ranking_points || 1000)));
+  const rankBefore = computeRankFromPoints(pointsBefore);
+
+  const targetExp = minExpForLevel(DIAMOND3LV47_TARGET_LEVEL);
+  if (Math.trunc(Number(account.exp || 0)) < targetExp) account.exp = targetExp;
+  account.level = levelForExp(account.exp);
+  account.level_migrated = true;
+
+  if (pointsBefore < DIAMOND3_TIER.minPoints) {
+    account.ranking_points = DIAMOND3_TIER.minPoints;
+  }
+  account.rank = computeRankFromPoints(account.ranking_points);
+  account.max_rank = Math.max(
+    Math.min(19, Math.max(1, Math.trunc(Number(account.max_rank || 1)))),
+    account.rank
+  );
+  account.max_ranking_points = Math.max(
+    Math.trunc(Number(account.max_ranking_points || 1000)),
+    account.ranking_points
+  );
+
+  const alreadyRedeemed = !!account.diamond3lv47_redeemed_at;
+  if (!alreadyRedeemed) {
+    account.diamond3lv47_redeemed_code = DIAMOND3LV47_CODE;
+    account.diamond3lv47_redeemed_at = nowMs;
+  }
+
+  const changed = account.level !== levelBefore
+    || account.ranking_points !== pointsBefore
+    || !alreadyRedeemed;
+  return {
+    changed,
+    alreadyRedeemed,
+    levelBefore,
+    level: account.level,
+    exp: account.exp,
+    rankBefore,
+    rank: account.rank,
+    maxRank: account.max_rank,
+    rankingPointsBefore: pointsBefore,
+    rankingPoints: account.ranking_points,
+    maxRankingPoints: account.max_ranking_points
+  };
+}
+
+async function redeemDiamond3Lv47Code(playerKey, code) {
+  const uid = findAccountUidByKey(playerKey);
+  if (!uid) {
+    return { ok: false, error: 'Player not found. Enter a valid UID or Nickname (log in at least once first).' };
+  }
+  // Exactly one local code; never auto-redeemed (FF22_AUTO_REDEEM does
+  // not apply here and autoRedeemAll deliberately does not call this).
+  const cleanCode = String(code || '').trim().toUpperCase();
+  if (cleanCode !== DIAMOND3LV47_CODE) {
+    return { ok: false, error: 'Invalid Diamond 3 + Level 47 code. Check the code and try again.' };
+  }
+
+  return withAccountLock(uid, async () => {
+    const acc = player.getById(uid);
+    if (!acc) return { ok: false, error: 'Account could not be loaded.' };
+
+    const applied = applyDiamond3Lv47(acc);
+    if (applied.changed) {
+      pushSystemMail(acc, {
+        dedupeKey: `diamond3lv47_${uid}`,
+        title: 'Diamond III + Level 47 Unlocked!',
+        content: `Local redeem code ${DIAMOND3LV47_CODE} applied: BR rank raised to at least Diamond III (${DIAMOND3_TIER.minPoints} ranking points) and account level to at least ${DIAMOND3LV47_TARGET_LEVEL}. Higher progress is never lowered.`
+      });
+      player.save(acc);
+      await publishPlayerUpdated(uid);
+    }
+
+    return {
+      ok: true,
+      event: 'diamond3lv47',
+      uid: Number(acc.uid),
+      nickname: acc.nickname || `Player_${uid}`,
+      code: cleanCode,
+      changed: applied.changed,
+      alreadyRedeemed: applied.alreadyRedeemed,
+      level: applied.level,
+      exp: applied.exp,
+      rank: applied.rank,
+      rankName: (BR_RANK_TIERS.find((t) => t.rank === applied.rank) || {}).name || `Rank ${applied.rank}`,
+      rankingPoints: applied.rankingPoints
+    };
+  });
+}
+
 async function redeemAnyCode(playerKey, code, eventType = '') {
   const mode = String(eventType || '').trim().toLowerCase();
   const cleanCode = String(code || '').trim().toUpperCase();
+  if (mode === 'diamond3lv47' || mode === 'diamond' || mode === 'rank_level') {
+    return redeemDiamond3Lv47Code(playerKey, code);
+  }
+  if (cleanCode === DIAMOND3LV47_CODE) return redeemDiamond3Lv47Code(playerKey, code);
   if (mode === 'vbadge') return redeemVBadgeCode(playerKey, code);
   if (mode === 'unlock_all' || mode === 'unlockall' || mode === 'all') {
     return redeemUnlockAllCode(playerKey, code);
@@ -777,6 +918,11 @@ module.exports = {
   listRedeemPlayers,
   redeemVBadgeCode,
   redeemUnlockAllCode,
+  DIAMOND3LV47_CODE,
+  DIAMOND3LV47_TARGET_LEVEL,
+  DIAMOND3_TIER,
+  applyDiamond3Lv47,
+  redeemDiamond3Lv47Code,
   redeemAnyCode,
   autoRedeemAll
 };

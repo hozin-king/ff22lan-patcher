@@ -82,6 +82,10 @@ function roundTrip(typeName, obj) {
   assert.strictEqual(new Set(accounts.map((a) => a.uid)).size, 20, 'unique dummy ids');
   assert.ok(accounts.every((a) => dummy.isDummyPlayerId(a.uid)));
   assert.strictEqual(dummy.dummyClanInfos(makeAccount()).length, 4, '4 dummy guilds');
+  // User-visible names carry no Dummy/Bot/NPC marker and stay unique.
+  assert.strictEqual(new Set(accounts.map((a) => a.nickname)).size, 20, 'unique nicknames');
+  assert.ok(accounts.every((a) => !/dummy|bot|npc/i.test(a.nickname)), 'natural nicknames');
+  assert.ok(dummy.dummyClanInfos(makeAccount()).every((c) => !/dummy|bot|npc/i.test(c.clan_name)), 'natural guild names');
   // Fresh copies: mutating one result must not leak into the next call.
   accounts[0].nickname = 'MUTATED';
   assert.notStrictEqual(dummy.dummyAccounts('ID')[0].nickname, 'MUTATED');
@@ -92,18 +96,20 @@ function roundTrip(typeName, obj) {
   const byEndpoint = Object.fromEntries(social.endpoints.map((e) => [e.endpoint, e.handler]));
 
   // --- guild search / list / info -------------------------------------------
-  const clanSearch = byEndpoint.FuzzySearchClanByName({ clan_name: 'dummy' }, ctx);
+  const clanSearch = byEndpoint.FuzzySearchClanByName({ clan_name: 'a' }, ctx);
   assert.strictEqual(clanSearch.infos.length, 4);
+  assert.strictEqual(byEndpoint.FuzzySearchClanByName({ clan_name: 'dummy' }, ctx).infos.length, 0,
+    'no guild is named Dummy anymore');
   roundTrip('CSClanInfoBundleRes', clanSearch);
   const randomList = byEndpoint.GetRandomClanList({}, ctx);
-  assert.strictEqual(randomList.infos[0].clan_name, 'Dummy Nusantara');
+  assert.strictEqual(randomList.infos[0].clan_name, 'Garuda Nusantara');
   const firstClanId = clanSearch.infos[0].clan_id;
   const clanInfo = byEndpoint.GetClanInfoByClanID({ clan_id: firstClanId }, ctx);
   assert.strictEqual(clanInfo.captain_id, dummy.dummyAccounts('ID')[0].uid);
   assert.strictEqual(roundTrip('ClanInfo', clanInfo).clan_name, clanInfo.clan_name);
   const byName = require('../src/handlers/GetClanInfoByClanName').handler(
-    { clan_name: 'Dummy Jambi Elite' }, ctx);
-  assert.strictEqual(byName.clan_name, 'Dummy Jambi Elite');
+    { clan_name: 'Jambi Elite' }, ctx);
+  assert.strictEqual(byName.clan_name, 'Jambi Elite');
 
   // --- guild members ---------------------------------------------------------
   const members = await require('../src/handlers/GetClanMembers').handler(
@@ -165,7 +171,7 @@ function roundTrip(typeName, obj) {
 
   // --- player search / info / profile ----------------------------------------
   const search = await require('../src/handlers/FuzzySearchAccountByName').handler(
-    { nickname: 'dummy' }, ctx);
+    { nickname: 'a' }, ctx);
   assert.strictEqual(search.infos.length, 20);
   assert.ok(search.infos.every((i) => i.region === 'ID'));
   roundTrip('AccountInfoBasicBundleRes', search);
@@ -174,7 +180,7 @@ function roundTrip(typeName, obj) {
   const info = await require('../src/handlers/GetAccountInfoByAccountID').handler(
     { account_id: dummyId }, ctx);
   assert.strictEqual(info.account_id, dummyId);
-  assert.ok(info.clan_name.startsWith('Dummy'));
+  assert.strictEqual(info.clan_name, 'Garuda Nusantara');
   roundTrip('AccountInfoBasic', info);
 
   const show = await require('../src/handlers/GetPlayerPersonalShow').handler(
@@ -197,7 +203,7 @@ function roundTrip(typeName, obj) {
 
   const clanBoard = leaderboard.buildClanLeaderboardResponse(account, { main_type: 1001 });
   assert.strictEqual(clanBoard.leaderboard_size, 4);
-  assert.strictEqual(clanBoard.items[0].clan_profile.clan_info.clan_name, 'Dummy Nusantara');
+  assert.strictEqual(clanBoard.items[0].clan_profile.clan_info.clan_name, 'Garuda Nusantara');
   assert.strictEqual(clanBoard.self.clan_id, firstClanId, 'self = joined dummy guild');
   roundTrip('ClanLeaderboardRes', clanBoard);
 

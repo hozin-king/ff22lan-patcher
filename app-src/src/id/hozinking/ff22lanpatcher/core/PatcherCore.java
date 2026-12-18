@@ -13,6 +13,7 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.Charset;
 import java.security.KeyStore;
+import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.util.ArrayList;
@@ -29,9 +30,15 @@ import java.util.zip.InflaterInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import id.hozinking.ff22lanpatcher.core.module.ApkIdentity;
+import id.hozinking.ff22lanpatcher.core.module.AxmlIdentityParser;
+import id.hozinking.ff22lanpatcher.core.module.Ff22Lan170Module;
+import id.hozinking.ff22lanpatcher.core.module.ModuleMatch;
+import id.hozinking.ff22lanpatcher.core.module.ModuleRegistry;
+
 /**
- * Inti patcher FF22LAN (murni Java, tanpa dependensi Android agar bisa
- * diuji di JVM desktop).
+ * Inti patcher universal modular (murni Java, tanpa dependensi Android
+ * agar bisa diuji di JVM desktop). Modul pertama: FF22LAN 1.70.0.
  *
  * Alur:
  *  1. Pass validasi: pindai header lokal ZIP secara streaming (tanpa
@@ -49,8 +56,14 @@ import java.util.zip.ZipInputStream;
  */
 public final class PatcherCore {
 
-    public static final String EXPECTED_PACKAGE_MOD = "com.smokeydev.ff22lan";
+    public static final String EXPECTED_PACKAGE_MOD = Ff22Lan170Module.PACKAGE_NAME;
+    /** Package lama yang kini sengaja ditolak karena tidak ada modulnya. */
     public static final String EXPECTED_PACKAGE_ORIGINAL = "com.dts.freefireth";
+    private static final Set<String> IDENTITY_HASH_ENTRIES = new HashSet<String>(
+            Arrays.asList("AndroidManifest.xml", "classes.dex", "classes2.dex",
+                    "classes3.dex", "assets/ff22server.bin",
+                    "lib/arm64-v8a/libff22guard.so",
+                    MatchServerPatches.ENTRY_NAME));
     public static final String OVERLAY_PREFIX = "assets/ff22patch/";
     public static final String KEYSTORE_ALIAS = "ff22patch";
     /** Password keystore tertanam; memang diketahui patcher (gaya LSPatch). */
@@ -105,6 +118,9 @@ public final class PatcherCore {
         public int matchServerPatchesApplied;
         public int matchServerPatchesAlreadyApplied;
         public String trainingDifficulty;
+        public String moduleId;
+        public String moduleName;
+        public String apkSha256;
     }
 
     /** Pilihan kesulitan bot training yang ditulis ke APK hasil. */
@@ -117,6 +133,9 @@ public final class PatcherCore {
 
     public static final class PatchOptions {
         public String trainingDifficulty = DEFAULT_TRAINING_DIFFICULTY;
+        /** Kosong = pilih otomatis; terisi = modul itu wajib cocok. */
+        public String moduleId;
+        public ModuleRegistry registry;
     }
 
     static String normalizeDifficulty(String value) throws IOException {
@@ -141,6 +160,8 @@ public final class PatcherCore {
         public int matchServerPatchesToApply;
         public int matchServerPatchesAlreadyApplied;
         public String detectedPackage;
+        public ApkIdentity identity;
+        public ModuleMatch moduleMatch;
         public final List<String> warnings = new ArrayList<String>();
     }
 
@@ -149,15 +170,54 @@ public final class PatcherCore {
     // ------------------------------------------------------------------
 
     public static Validation validate(InputSupplier input, Listener listener) throws Exception {
+        return validate(input, listener, null, null);
+    }
+
+    public static Validation validate(InputSupplier input, Listener listener,
+                                      ModuleRegistry registry,
+                                      String requestedModuleId) throws Exception {
+        String apkSha256 = sha256OfInput(input);
+        if (listener != null) {
+            listener.onLog("SHA-256 APK sumber: " + apkSha256);
+        }
         try {
-            return validateRaw(input, listener);
+            return validateRaw(input, listener, registry, requestedModuleId, apkSha256);
         } catch (NeedFallback e) {
             if (listener != null) {
                 listener.onLog("Pindai cepat tidak bisa (" + e.getMessage()
                         + "), memakai pindai penuh…");
             }
-            return validateViaZipInputStream(input, listener);
+            return validateViaZipInputStream(
+                    input, listener, registry, requestedModuleId, apkSha256);
         }
+    }
+
+    private static String sha256OfInput(InputSupplier input) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        InputStream in = new BufferedInputStream(input.open(), BUFFER);
+        try {
+            byte[] buf = new byte[BUFFER];
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (n > 0) digest.update(buf, 0, n);
+            }
+        } finally {
+            in.close();
+        }
+        return hex(digest.digest());
+    }
+
+    static String sha256Hex(byte[] data) throws Exception {
+        return hex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            out.append(Character.forDigit((b >>> 4) & 0xF, 16));
+            out.append(Character.forDigit(b & 0xF, 16));
+        }
+        return out.toString();
     }
 
     private static final class NeedFallback extends Exception {
@@ -166,9 +226,14 @@ public final class PatcherCore {
         }
     }
 
-    private static Validation validateRaw(InputSupplier input, Listener listener) throws Exception {
+    private static Validation validateRaw(InputSupplier input, Listener listener,
+                                          ModuleRegistry registry,
+                                          String requestedModuleId,
+                                          String apkSha256) throws Exception {
         Validation v = new Validation();
-        Set<String> names = new HashSet<String>();
+        v.identity = new ApkIdentity();
+        v.identity.apkSha256 = apkSha256;
+        Set<String> names = v.identity.entries;
         byte[] manifest = null;
         InputStream raw = new BufferedInputStream(input.open(), BUFFER);
         try {
@@ -211,22 +276,30 @@ public final class PatcherCore {
                 String name = new String(nameBytes, UTF8);
                 checkEntryName(name);
                 if (!names.add(name)) {
-                    v.warnings.add("Entri duplikat di APK sumber: " + name);
+                    v.identity.duplicateEntries.add(name);
                 }
                 v.entryCount++;
+                v.identity.entryCount = v.entryCount;
+                v.identity.entrySizes.put(name, Long.valueOf(size));
                 if (size >= 0) {
                     v.totalUncompressed += size;
+                    v.identity.totalUncompressed = v.totalUncompressed;
                 }
                 if ("classes3.dex".equals(name)) {
                     v.hasClasses3 = true;
                 }
                 if ("AndroidManifest.xml".equals(name)) {
                     manifest = readEntryData(raw, method, compSize, size);
+                    v.identity.entrySha256.put(name, sha256Hex(manifest));
                 } else if (MatchServerPatches.ENTRY_NAME.equals(name)) {
                     v.hasMatchServer = true;
                     int[] counts = checkMatchServerRaw(raw, method, compSize);
                     v.matchServerPatchesToApply = counts[0];
                     v.matchServerPatchesAlreadyApplied = counts[1];
+                    v.identity.facts.put("libmatchserver.patchBytes", "verified");
+                } else if (IDENTITY_HASH_ENTRIES.contains(name)) {
+                    v.identity.entrySha256.put(name,
+                            hashEntryData(raw, method, compSize));
                 } else {
                     skipFully(raw, compSize);
                 }
@@ -234,14 +307,19 @@ public final class PatcherCore {
         } finally {
             raw.close();
         }
-        finishValidation(v, names, manifest);
+        finishValidation(v, names, manifest, registry, requestedModuleId);
         return v;
     }
 
-    private static Validation validateViaZipInputStream(InputSupplier input, Listener listener)
+    private static Validation validateViaZipInputStream(InputSupplier input, Listener listener,
+                                                        ModuleRegistry registry,
+                                                        String requestedModuleId,
+                                                        String apkSha256)
             throws Exception {
         Validation v = new Validation();
-        Set<String> names = new HashSet<String>();
+        v.identity = new ApkIdentity();
+        v.identity.apkSha256 = apkSha256;
+        Set<String> names = v.identity.entries;
         byte[] manifest = null;
         ZipInputStream zis = new ZipInputStream(new BufferedInputStream(input.open(), BUFFER));
         try {
@@ -251,7 +329,7 @@ public final class PatcherCore {
                 String name = entry.getName();
                 checkEntryName(name);
                 if (!names.add(name)) {
-                    v.warnings.add("Entri duplikat di APK sumber: " + name);
+                    v.identity.duplicateEntries.add(name);
                 }
                 v.entryCount++;
                 if ("classes3.dex".equals(name)) {
@@ -261,6 +339,8 @@ public final class PatcherCore {
                 ByteArrayOutputStream cap = capture ? new ByteArrayOutputStream() : null;
                 MatchServerChecker checker = MatchServerPatches.ENTRY_NAME.equals(name)
                         ? new MatchServerChecker() : null;
+                MessageDigest entryDigest = IDENTITY_HASH_ENTRIES.contains(name)
+                        ? MessageDigest.getInstance("SHA-256") : null;
                 if (checker != null) {
                     v.hasMatchServer = true;
                 }
@@ -271,6 +351,9 @@ public final class PatcherCore {
                     if (checker != null) {
                         checker.feed(buf, 0, n);
                     }
+                    if (entryDigest != null && n > 0) {
+                        entryDigest.update(buf, 0, n);
+                    }
                     if (cap != null && cap.size() < 8 * 1024 * 1024) {
                         cap.write(buf, 0, Math.min(n, 8 * 1024 * 1024 - cap.size()));
                     }
@@ -279,8 +362,15 @@ public final class PatcherCore {
                     int[] counts = checker.verify();
                     v.matchServerPatchesToApply = counts[0];
                     v.matchServerPatchesAlreadyApplied = counts[1];
+                    v.identity.facts.put("libmatchserver.patchBytes", "verified");
                 }
+                if (entryDigest != null) {
+                    v.identity.entrySha256.put(name, hex(entryDigest.digest()));
+                }
+                v.identity.entryCount = v.entryCount;
+                v.identity.entrySizes.put(name, Long.valueOf(count));
                 v.totalUncompressed += count;
+                v.identity.totalUncompressed = v.totalUncompressed;
                 if (capture) {
                     manifest = cap.toByteArray();
                 }
@@ -289,44 +379,34 @@ public final class PatcherCore {
         } finally {
             zis.close();
         }
-        finishValidation(v, names, manifest);
+        finishValidation(v, names, manifest, registry, requestedModuleId);
         return v;
     }
 
-    private static void finishValidation(Validation v, Set<String> names, byte[] manifest)
-            throws IOException {
+    private static void finishValidation(Validation v, Set<String> names, byte[] manifest,
+                                         ModuleRegistry registry,
+                                         String requestedModuleId)
+            throws Exception {
         if (v.entryCount == 0) {
             throw new IOException("Berkas bukan APK/ZIP yang valid (tidak ada entri).");
         }
         if (!names.contains("AndroidManifest.xml")) {
             throw new IOException("AndroidManifest.xml tidak ditemukan — bukan APK.");
         }
-        if (!names.contains("classes.dex")) {
-            throw new IOException("classes.dex tidak ditemukan — APK tidak lengkap.");
-        }
-        if (!v.hasMatchServer) {
-            v.warnings.add(MatchServerPatches.ENTRY_NAME + " tidak ditemukan; "
-                    + "patch byte training tidak diterapkan.");
-        }
-        if (!v.hasClasses3) {
-            v.warnings.add("classes3.dex belum ada di APK sumber; payload akan ditambahkan "
-                    + "sebagai classes3.dex baru.");
-        }
         if (manifest == null) {
             throw new IOException("AndroidManifest.xml tidak bisa dibaca.");
         }
-        v.detectedPackage = detectPackage(manifest);
-        if (v.detectedPackage == null) {
-            throw new IOException("Package tidak terbaca dari AndroidManifest.xml; "
-                    + "patch dibatalkan demi keamanan.");
-        }
-        if (EXPECTED_PACKAGE_ORIGINAL.equals(v.detectedPackage)) {
-            v.warnings.add("Package asli Free Fire (" + EXPECTED_PACKAGE_ORIGINAL + ") terdeteksi. "
-                    + "Patch hanya mengganti classes3.dex + overlay; package/launcher tidak diubah.");
-        } else if (!EXPECTED_PACKAGE_MOD.equals(v.detectedPackage)) {
-            throw new IOException("Package \"" + v.detectedPackage + "\" bukan FF22LAN ("
-                    + EXPECTED_PACKAGE_MOD + ") maupun Free Fire asli ("
-                    + EXPECTED_PACKAGE_ORIGINAL + "). Patch dibatalkan.");
+        AxmlIdentityParser.parseInto(manifest, v.identity);
+        v.detectedPackage = v.identity.packageName;
+        v.hasClasses3 = names.contains("classes3.dex");
+        v.hasMatchServer = names.contains(MatchServerPatches.ENTRY_NAME);
+        ModuleRegistry effective = registry == null
+                ? ModuleRegistry.builtIns() : registry;
+        v.moduleMatch = effective.select(v.identity, requestedModuleId);
+        if (!Ff22Lan170Module.EXECUTOR_ID.equals(v.moduleMatch.module.executorId())) {
+            throw new IOException("Modul " + v.moduleMatch.module.id()
+                    + " cocok tetapi executor " + v.moduleMatch.module.executorId()
+                    + " belum terdaftar. APK tidak diubah.");
         }
     }
 
@@ -480,10 +560,13 @@ public final class PatcherCore {
                                Listener listener, PatchOptions options) throws Exception {
         String difficulty = normalizeDifficulty(
                 options == null ? null : options.trainingDifficulty);
-        Validation validation = validate(input, listener);
+        Validation validation = validate(input, listener,
+                options == null ? null : options.registry,
+                options == null ? null : options.moduleId);
         if (listener != null) {
-            listener.onLog("Package terdeteksi: " + validation.detectedPackage
-                    + " • " + validation.entryCount + " entri • "
+            listener.onLog("APK terdeteksi: " + validation.identity.summary()
+                    + " • modul " + validation.moduleMatch.module.id()
+                    + " (" + validation.moduleMatch.describe() + ") • "
                     + (validation.totalUncompressed / (1024 * 1024)) + " MiB tak terkompresi");
             for (String w : validation.warnings) {
                 listener.onLog("Peringatan: " + w);
@@ -514,6 +597,9 @@ public final class PatcherCore {
 
         Result result = new Result();
         result.detectedPackage = validation.detectedPackage;
+        result.moduleId = validation.moduleMatch.module.id();
+        result.moduleName = validation.moduleMatch.module.displayName();
+        result.apkSha256 = validation.identity.apkSha256;
         result.matchServerPresent = validation.hasMatchServer;
         result.trainingDifficulty = difficulty;
         if (listener != null && validation.hasMatchServer) {
@@ -1190,6 +1276,26 @@ public final class PatcherCore {
         while (in.read(buf) >= 0) {
             // buang
         }
+    }
+
+    private static String hashEntryData(InputStream raw, int method, long compSize)
+            throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        InputStream limited = new LimitedInputStream(raw, compSize);
+        InputStream data;
+        if (method == ZipEntry.STORED) {
+            data = limited;
+        } else if (method == ZipEntry.DEFLATED) {
+            data = new InflaterInputStream(limited, new Inflater(true));
+        } else {
+            throw new NeedFallback("metode kompresi entri identitas " + method);
+        }
+        byte[] buf = new byte[BUFFER];
+        int n;
+        while ((n = data.read(buf)) >= 0) {
+            if (n > 0) digest.update(buf, 0, n);
+        }
+        return hex(digest.digest());
     }
 
     private static byte[] readEntryData(InputStream raw, int method, long compSize, long size)

@@ -68,12 +68,14 @@ public class MainActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("FF22LAN Patcher");
+        title.setText("Universal Patcher");
         title.setTextSize(22);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Fitur hasil patch: auto-login offline, guild + 20 player dummy aktif, "
+        subtitle.setText("Patcher modular: APK dikenali dari package, versi, hash, dan struktur; "
+                + "modul yang tidak cocok ditolak tanpa mengubah APK. Modul pertama "
+                + "FF22LAN 1.70.0. Fitur hasil patch: auto-login offline, guild + 20 player dummy aktif, "
                 + "V-Badge/Unlock-All otomatis, bot training/CS/ranked. "
                 + "Catatan jujur: login dan server lokal/LAN, tetapi SDK lama "
                 + "(Firebase/Facebook/AppsFlyer) di dex asli masih bisa mencoba "
@@ -88,7 +90,7 @@ public class MainActivity extends Activity {
         root.addView(subtitle);
 
         pickInputButton = new Button(this);
-        pickInputButton.setText("1. Pilih APK FF22LAN");
+        pickInputButton.setText("1. Pilih APK");
         pickInputButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -191,7 +193,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
-        appendLog("Patcher siap. Payload classes3.dex dan overlay tertanam di aplikasi ini.");
+        appendLog("Patcher universal siap. Modul terdaftar: ff22lan-1.70.0-arm64.");
     }
 
     @Override
@@ -241,8 +243,9 @@ public class MainActivity extends Activity {
                                     return in;
                                 }
                             }, listener());
-                    appendLogUi("Validasi lolos: package " + v.detectedPackage + ", "
-                            + v.entryCount + " entri, "
+                    appendLogUi("Validasi lolos: " + v.identity.summary()
+                            + ", modul " + v.moduleMatch.module.id()
+                            + ", " + v.entryCount + " entri, "
                             + (v.totalUncompressed / (1024 * 1024)) + " MiB.");
                     for (String warning : v.warnings) {
                         appendLogUi("Peringatan: " + warning);

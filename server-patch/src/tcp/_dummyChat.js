@@ -163,7 +163,10 @@ function roster(region) {
 }
 
 function shortName(nickname) {
-  return String(nickname || '').replace(/^Dummy/i, '');
+  // Bare given name of a CamelCase nickname (RakaPratama -> Raka), so a
+  // player can summon a speaker by first name as well as full nickname.
+  const m = String(nickname || '').match(/^[A-Z][a-z]+/);
+  return m ? m[0] : String(nickname || '');
 }
 
 function fillLine(text, speaker, other) {

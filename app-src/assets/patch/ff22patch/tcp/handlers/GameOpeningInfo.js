@@ -32,14 +32,14 @@ function resolveMainBaseUrl(ctx) {
   return `http://${host}:${mainPort}`;
 }
 
-const OPEN = (map_id, game_mode, match_mode, sort_id, tips, visualMapUrl, matchModeImageUrl = visualMapUrl, limit = '1;2;4') => ({
+const OPEN = (map_id, game_mode, match_mode, sort_id, tips, visualMapUrl, matchModeImageUrl = visualMapUrl, limit = '1;2;4', isNew = false) => ({
   map_id,
   game_mode,
   match_mode,
   sort_id,
   start_time: '00:00',
   end_time: '23:59',
-  is_new: false,
+  is_new: isNew,
   is_live_open: true,
   config_start_time: '2020-01-01 00:00:00',
   config_end_time: '2035-12-31 23:59:59',
@@ -56,6 +56,15 @@ const OPEN = (map_id, game_mode, match_mode, sort_id, tips, visualMapUrl, matchM
 
 function buildOpenModes(baseUrl) {
   // Use new paths when replacing the card artwork so clients fetch fresh images.
+  // All three mode posters ship at the same 316x326 size, so card squeeze is
+  // purely the client grid dividing its fixed width by the entry count (6
+  // cards vs the original 4). The server cannot resize client cells; what it
+  // controls is order, label length and artwork. So: main modes first and
+  // Training last (the cards most likely to be clipped are the least
+  // important), tips kept to <=9 chars so labels fit narrow cards, no two
+  // neighbouring cards share artwork (only 3 clean posters exist in server
+  // assets; the royale_* ads have baked promo text), and the two added
+  // modes carry is_new so they are recognisable at a glance.
   const rankPoster = `${baseUrl}/assets/br_ranked_mode_v2.jpg`;
   const brPoster = `${baseUrl}/assets/br_mode_v2.jpg`;
   const csPoster = `${baseUrl}/assets/cs_mode_v2.jpg`;
@@ -67,23 +76,8 @@ function buildOpenModes(baseUrl) {
     OPEN(1, 1, 2, 0, 'BR-Ranked', rankPoster, rankPoster, '1;2;4'),
 
     // Normal Battle Royale (Bermuda only, match_mode 1 -> UIGameModeClassicItemController).
-    OPEN(1, 1, 1, 1, 'Battle Royale', brPoster, brPoster, '1;2;4'),
-
-    // Normal Clash Squad (Bermuda, match_mode 1).
-    OPEN(1, 15, 1, 2, 'Clash Squad', csPoster, csPoster, '1;2;4'),
-
-    // Standalone Training Ground.
-    OPEN(7, 23, 5, 3, 'Training', trainingPoster, trainingPoster, '1;2;4')
+    OPEN(1, 1, 1, 0, 'BR', brPoster, brPoster, '1;2;4')
   ];
-  if (!/^(0|false|no|off)$/i.test(String(process.env.FF22_LONEWOLF || ''))) {
-    // Lone Wolf 1v1 (map 11, game_mode 43 FightClub, normal match_mode 1).
-    // player_count_limit '1': solo queue; the matchmaker forms the match
-    // after MM_TIMEOUT_MS and the match server fills the other side with
-    // the fallback bot when MATCH_CS_BOT=1. Poster reuses the CS card
-    // (no Lone Wolf artwork ships in server assets; visual_map must stay
-    // non-empty per the SetMapModeUI check above).
-    modes.push(OPEN(11, 43, 1, 4, 'Lone Wolf', csPoster, csPoster, '1'));
-  }
   if (!/^(0|false|no|off)$/i.test(String(process.env.FF22_CSRANKED || ''))) {
     // CS Ranked (map 1, game_mode 15, match_mode 6): settlement already
     // treats match_mode 6 as the ranked CS pool (db/repo/sqlite.js,
@@ -91,8 +85,24 @@ function buildOpenModes(baseUrl) {
     // login desc ships cs_ranking_res, but no catalogue entry offered it.
     // Same duplicate-game_mode pattern as BR ranked/classic (match_mode
     // distinguishes). Kill switch: FF22_CSRANKED=0.
-    modes.push(OPEN(1, 15, 6, 5, 'CS-Ranked', csPoster, csPoster, '1;2;4'));
+    modes.push(OPEN(1, 15, 6, 0, 'CS-Ranked', csPoster, csPoster, '1;2;4', true));
   }
+  // Normal Clash Squad (Bermuda, match_mode 1).
+  modes.push(OPEN(1, 15, 1, 0, 'CS', csPoster, csPoster, '1;2;4'));
+  if (!/^(0|false|no|off)$/i.test(String(process.env.FF22_LONEWOLF || ''))) {
+    // Lone Wolf 1v1 (map 11, game_mode 43 FightClub, normal match_mode 1).
+    // player_count_limit '1': solo queue; the matchmaker forms the match
+    // after MM_TIMEOUT_MS and the match server fills the other side with
+    // the fallback bot when MATCH_CS_BOT=1. Poster reuses the ranked card
+    // (no Lone Wolf artwork ships in server assets; a third copy of the CS
+    // poster made three cards indistinguishable, and visual_map must stay
+    // non-empty per the SetMapModeUI check above).
+    modes.push(OPEN(11, 43, 1, 0, 'Lone Wolf', rankPoster, rankPoster, '1', true));
+  }
+  // Standalone Training Ground, last: least important if the grid clips.
+  modes.push(OPEN(7, 23, 5, 0, 'Training', trainingPoster, trainingPoster, '1;2;4'));
+  // Contiguous sort_id in display order, whatever the kill switches left.
+  modes.forEach((m, i) => { m.sort_id = i; });
   return modes;
 }
 

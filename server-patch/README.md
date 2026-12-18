@@ -21,10 +21,10 @@ overlay aman dipasang permanen dan fitur cukup dinyalakan lewat env.
 
 ## Isi dummy
 
-- **4 guild dummy**: Dummy Nusantara, Dummy Booyah Squad, Dummy Jambi Elite,
-  Dummy Santai LAN (id `880000001`–`880000004`, level 3–6, honor/race/war
+- **4 guild dummy**: Garuda Nusantara, Booyah Squad ID, Jambi Elite,
+  Santuy Squad LAN (id `880000001`–`880000004`, level 3–6, honor/race/war
   points berbeda-beda).
-- **20 player dummy**: 5 per guild (`DummyRaka`, `DummySinta`, …; id
+- **20 player dummy**: 5 per guild (`RakaPratama`, `SintaAulia`, …; id
   `990000001`+, level 45–68, ranking points 2050–3650, statistik musim,
   liked, badge, sebagian elite pass, sebagian online sebagian offline).
 - Id dummy berada di ruang cadangan jauh dari id asli (akun asli mulai
@@ -304,7 +304,162 @@ dummy-chat.test.js: ALL PASS
   speakers=20/20 categories=guild,room,match,general,greeting,mabar interval=45s recipients=1
 $ FF22_DUMMY=1 node tests/dummy.test.js      # regresi roster: ALL PASS
 # simulasi soket asli: auth 10300+10200 bersamaan (sesi notifikasi utuh),
-# JOIN_WORLD_CHAN_NTF, echo "KasReal: DummyRaka mabar yuk",
-# balasan "DummyRaka: yuk KasReal, squad santai aja ya",
-# ambient "DummyFajar: yang belum punya guild, ..." -> E2E-SIM PASS
+# JOIN_WORLD_CHAN_NTF, echo "KasReal: RakaPratama mabar yuk",
+# balasan "RakaPratama: yuk KasReal, squad santai aja ya",
+# ambient "FajarRamadhan: yang belum punya guild, ..." -> E2E-SIM PASS
 ```
+
+## Kode redeem lokal DIAMOND3LV47 (Diamond III + Level 47)
+
+Satu kode redeem lokal baru: **`DIAMOND3LV47`** menaikkan akun ke minimal
+rank BR **Diamond III** dan **Level 47**. Tampil di portal redeem
+(tab "Diamond 3 + Lv.47" di `/events/diamond3lv47`, juga disebut di halaman
+`/events/redeem`; kode yang sama diterima endpoint generik
+`POST /events/redeem`). Berbeda dari V-Badge/Unlock-All, kode ini **tidak**
+auto-redeem saat login (`FF22_AUTO_REDEEM` tidak berlaku) — harus dimasukkan
+manual di portal.
+
+Mapping (dari server asli, bukan karangan):
+
+- Diamond III = `rank` 17, `ranking_points` 2900–3049
+  (`src/db/rank.js` `BR_RANK_TIERS`; rank yang tampil diturunkan dari
+  `ranking_points` oleh `normalizeAccountRank`/`GetLoginData`). Redeem
+  menaikkan `ranking_points` ke lantai 2900 bila di bawahnya, lalu
+  menyelaraskan `rank`, `max_rank`, `max_ranking_points`.
+- Level 47 = `exp` minimal 215368 (`src/db/level.js` `LEVEL_MIN_EXP`,
+  kurva Config/LevelExp klien 1.70.0). Karena `ensureProgressiveLevel`
+  menghitung ulang `level` dari `exp` tiap login, redeem menaikkan `exp`
+  ke lantai itu dan menurunkan `level` darinya — mengeset `level` saja
+  akan ter-undo. Tidak ada hadiah level-up/rank-up tambahan.
+- Musim rank digulirkan dulu (`ensureAccountRankSeason`) sebelum menaikkan,
+  agar soft-reset musim baru tidak menghapus hasil redeem di login berikut.
+
+Idempotent & tidak pernah menurunkan: kedua target adalah lantai
+(semantik max). Redeem kedua = sukses tanpa perubahan (`changed:false`,
+mail hanya sekali); akun yang sudah lebih tinggi (mis. Heroic/Lv.60)
+tetap. Bila soft-reset musim berikutnya menurunkan rank, redeem sekali
+lagi mengembalikan lantainya.
+
+Sinkron profile/lan.db: redeem menulis lewat `player.save()` ke
+`accounts.state` JSON di lan.db (kolom `level` ikut tersinkron).
+Snapshot LAN (`src/lan/profiles.js` `currentSnapshot`) meng-hash state;
+hash yang berubah menaikkan `lan_profiles.revision` pada `/lan/sync`
+berikutnya sehingga ponsel mengambil state baru, dan `admit()` menolak
+snapshot ponsel basi yang akan menimpa perubahan host yang belum diambil
+(conflict) — hasil redeem tidak bisa di-rollback sync lama.
+
+File: `src/events/index.js` (`redeemDiamond3Lv47Code`/`applyDiamond3Lv47`,
+routing di `redeemAnyCode`), `src/routes/eventsWeb.js` (overlay baru:
+tab + `POST /events/diamond3lv47`), `tests/redeem-diamond3lv47.test.js`.
+
+Bukti uji (salinan rakitan server asli + overlay, DB SQLite sementara):
+
+```text
+$ node --check src/events/index.js src/routes/eventsWeb.js tests/redeem-diamond3lv47.test.js  # OK
+$ node tests/redeem-diamond3lv47.test.js
+redeem-diamond3lv47.test.js: ALL PASS
+  code=DIAMOND3LV47 rank=17(Diamond III,2900RP) level=47(exp=215368) idempotent=1 never-lower=1 lan-sync=conflict+rev6 portal=1
+$ node tests/mode.test.js   # regresi: ALL PASS
+```
+
+Tes mencakup mapping, persistensi state JSON + kolom level, kode salah
+ditolak, redeem kedua idempotent (mail tepat satu), akun lebih tinggi
+tidak turun, snapshot ponsel basi conflict, revision naik tepat sekali,
+dan portal (tab/kode tampil + POST idempotent). Belum diuji di perangkat:
+tampilan rank/level di lobby klien 1.70 sesudah redeem + re-login.
+
+## CS Ranked "season telah berakhir" (18 Des 2026)
+
+Akar masalah: endpoint ladder CS yang dipanggil klien dari
+`UIModelCSLadderMatch` (`InitPlayerCSRankingInfo` 0x130,
+`GetPlayerCSRankingInfo` 0x131, `GetCurOrRecentCSRankingConfig` 0x133,
+`GetPlayerCSRankingInfoByAccountID` 0x135) tidak punya modul handler,
+sehingga stub generik menjawab `{}` = `season_info.end_time 0` (season
+berakhir di epoch). `cs_ranking_res` statis di login desc (id 1, tanggal
+tetap 2024..2029, awards `[{rank:1}]`, tanpa `starting_ranking_point`)
+juga tidak selaras dengan season BR yang bergulir bulanan.
+
+Perbaikan overlay: `src/handlers/_csrank.js` (season CS ikut jam season
+bulanan `db/rank.js resolveRankSeason`, Des 2026 = Season 7, jendela
+selalu mencakup sekarang; state rank pemain diturunkan dari pool
+`ranking_points` yang sudah dikredit settlement `match_mode 6` dan
+dicerminkan ke `cs_rank`/`cs_ranking_points`/`cs_max_rank`),
+`src/handlers/CSRanked.js` (5 endpoint termasuk
+`GetPlayerCSRankingSeasonStats`), dan `src/handlers/LoginGetDesc.js`
+(menimpa `cs_ranking_res` dengan season bergulir yang sama, seperti
+`ranking_res`). Field mengikuti proto (`CSRankingSeasonInfoDesc`,
+`CSPlayerCSRankingInfoRes`); `last_season_info` sengaja dihilangkan
+(preseden crash popup season lalu), star/protect dilaporkan 0 karena
+tidak ada ambang terbukti di server.
+
+```text
+$ node tests/cs-ranked.test.js
+cs-ranked.test.js: ALL PASS
+  season=7 "Season 7" window=2026-12-01..2026-12-31 rank=7 points=1650
+```
+
+Belum diuji di perangkat: tampilan kartu CS-Ranked dan panel season di
+klien 1.70 sesudah login ulang.
+
+## Evo Gun (weapon skin upgrade)
+
+Akar masalah terbukti ada dua. (1) Tiga endpoint Evo Gun tidak punya
+handler sama sekali dan jatuh ke stub generik `{}`:
+`GetWeaponSkinOpenTime` (317, tidak ada set yang terbuka),
+`GetWeaponSkinUpgrade` (318, tidak ada desc level/biaya; endpoint ini
+bahkan tidak ada di `endpoint_map.json`, hanya `cmd_map.json`), dan
+`UpgradeWeaponSkin` (319, `next_weapon_skin` selalu 0). (2) Filter
+unlock-all di `GetBackpack` membuang item dengan `(id % 100000) > 32000`,
+dan semua Evo Gun ber-sub-id 92401–94517 — unlock-all tidak pernah
+memberi Evo Gun. Beli dari store (Lv.1) sebenarnya sudah persist, dan
+equip lewat `ChooseShow`/`shows` sudah generik; yang mati adalah
+pembuka UI upgrader + upgrade + grant unlock-all.
+
+Mapping dari data lokal 1.70, bukan karangan: `protocol/WeaponSkin.csv`
+menamai rantainya (907192401–407 `T_24_O_AK47_DRAGON`, 907192501–507
+SCAR set 25, 907192601–607 MP40 Cobra set 26, 907192701–707 M1014,
+907192801–807 XM8, 907192901–907 FAMAS lv1–lv7, 907193001–007 UMP,
+907193101–107 M4A1), jadi id Evo = `907<variant>9<set><level 01–08/11–17>`
+dan upgrade = id+1 dalam rantai yang sama. `config/items.json` memuat
+semua id itu (set 24–42 dan 45, variant 0/1/2); rantai diturunkan dari
+items.json saat runtime (`src/handlers/_evo.js`), bukan hard-code.
+Store menjual Lv.1 (907292401/501/601, 907192701 @1299 gems).
+
+Biaya: tabel token/biaya upgrade per-gun TIDAK ada di server (tidak ada
+config WeaponSkinUpgrade; token khusus tiap gun tidak terdata), jadi
+upgrade memakai material terbukti satu-satunya, Evolution Stone
+`808000001`, sebanyak 1 per level — gratis untuk akun
+`all_items_unlocked`. `reward_item` per level juga tidak terdata, jadi 0.
+Upgrade mengonsumsi skin level sekarang + batu, memberi level berikut,
+menggeser equip (`shows`/`slots`/`loadouts`) ke level baru, dan
+idempotent terhadap retry (request ulang menemukan skin lama sudah
+terkonsumsi + level baru sudah dimiliki, mengembalikan `next` yang sama
+tanpa konsumsi lagi). Persistensi mengikuti pola Purchase: lock
+per-akun, reload repo di dalam lock, `repo.save()` ke `accounts.state`
+JSON lan.db, push delta inventaris + `player.updated` — hash snapshot
+LAN ikut berubah sehingga sync ponsel basi conflict, bukan rollback.
+
+File: `src/handlers/_evo.js` (inti rantai/upgrade), `src/handlers/EvoGun.js`
+(3 endpoint), `src/handlers/GetBackpack.js` (salinan asli + pengecualian
+filter untuk Evo), `tests/evo-gun.test.js`.
+
+Bukti uji (salinan rakitan server asli + overlay, DB SQLite sementara):
+
+```text
+$ node --check src/handlers/_evo.js src/handlers/EvoGun.js src/handlers/GetBackpack.js tests/evo-gun.test.js  # OK
+$ node tests/evo-gun.test.js
+evo-gun.test.js: ALL PASS
+  sets=24,25,26,27,28,29,30,31,33,35,36,37,38,39,40,41,42,45 ak=907192401->407 mp40=907292601->603 stone=808000001x1 unlockAllBp=evo-ok
+$ node tests/mode.test.js               # regresi: ALL PASS
+$ node tests/redeem-diamond3lv47.test.js # regresi: ALL PASS
+```
+
+Tes mencakup derivasi rantai, open-time semua set, desc + biaya,
+upgrade MP40 Lv.1→2→3 dengan konsumsi batu + skin lama, retry
+idempotent, penolakan tidak-punya/level-maks/batu-habis, equip
+mengikuti level, unlock-all (backpack memuat Evo + upgrade gratis +
+retry no-op), persistensi state JSON, dan round-trip protobuf ketiga
+respons. Belum diuji di perangkat: apakah klien 1.70 menerima
+`weapon_set` = nomor set (24–45) sebagai set terbuka, apakah UI
+upgrader memakai biaya dari desc server atau token lokal klien, dan
+tampilan koleksi Evo sesudah unlock-all (semua level tampil).

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cincin modular -->
+    <path
+        android:pathData="M23,39 A38,38 0 0,1 85,39"
+        android:strokeWidth="6"
+        android:strokeColor="#00E5FF"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M85,39 A38,38 0 1,1 23,39"
+        android:strokeWidth="6"
+        android:strokeColor="#FF8A00"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Empat blok modul -->
+    <path android:pathData="M36,32 h14 a4,4 0 0,1 4,4 v18 h-22 v-18 a4,4 0 0,1 4,-4 z" android:fillColor="#00E5FF" />
+    <path android:pathData="M58,32 h14 a4,4 0 0,1 4,4 v18 h-22 v-22 z" android:fillColor="#FF8A00" />
+    <path android:pathData="M32,54 h22 v22 h-18 a4,4 0 0,1 -4,-4 z" android:fillColor="#FFC400" />
+    <path android:pathData="M54,54 h22 v18 a4,4 0 0,1 -4,4 h-18 z" android:fillColor="#7C4DFF" />
+    <!-- Petir patch -->
+    <path
+        android:pathData="M61,24 L43,57 h13 L49,85 L74,48 H59 z"
+        android:fillColor="#0A1226" />
+    <path
+        android:pathData="M60,23 L42,56 h13 L48,84 L73,47 H58 z"
+        android:fillColor="#FFFFFF" />
+    <!-- Lencana tambah modul -->
+    <path
+        android:pathData="M85,73 a12,12 0 1,0 0.1,0 z"
+        android:fillColor="#00C853"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFFFFF" />
+    <path
+        android:pathData="M83,79 h4 v4 h4 v4 h-4 v4 h-4 v-4 h-4 v-4 h4 z"
+        android:fillColor="#FFFFFF" />
+</vector>

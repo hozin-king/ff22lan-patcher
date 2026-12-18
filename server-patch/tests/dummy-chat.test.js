@@ -93,13 +93,15 @@ function decodeContent(typeName, bytes) {
   assert.ok(offsets.size > 10, 'in-slot offset varies');
 
   // --- reply planning ----------------------------------------------------------
-  const named = dummyChat.planReply('DummyRaka mabar yuk', sender, 1766000000);
-  assert.ok(named && named.named && named.speaker.nickname === 'DummyRaka' && named.intent === 'mabar');
+  const named = dummyChat.planReply('RakaPratama mabar yuk', sender, 1766000000);
+  assert.ok(named && named.named && named.speaker.nickname === 'RakaPratama' && named.intent === 'mabar');
   assert.ok(named.content.includes('KasReal'));
   const bare = dummyChat.planReply('raka, lagi on?', sender, 1766000000);
-  assert.ok(bare && bare.named && bare.speaker.nickname === 'DummyRaka');
+  assert.ok(bare && bare.named && bare.speaker.nickname === 'RakaPratama');
   const guild = dummyChat.planReply('ada guild yang buka member?', sender, 1766000000);
-  assert.ok(guild && guild.intent === 'guild' && /Dummy/.test(guild.content));
+  assert.ok(guild && guild.intent === 'guild' &&
+    /(Garuda Nusantara|Booyah Squad ID|Jambi Elite|Santuy Squad LAN)/.test(guild.content) &&
+    !/dummy/i.test(guild.content));
   const room = dummyChat.planReply('buka custom room dong', sender, 1766000000);
   assert.ok(room && room.intent === 'room');
   const win = dummyChat.planReply('akhirnya booyah juga', sender, 1766000000);
@@ -126,17 +128,17 @@ function decodeContent(typeName, bytes) {
   nowMs = dummyChat.slotDueMs(baseSlot + 1, 45000);
   assert.strictEqual(engine.tick(), 2, 'next slot speaks again');
   // reply: named answers, immediate repeat from same sender is rate-limited
-  const plan1 = engine.onPlayerMessage(sender, 'DummySinta halo');
-  assert.ok(plan1 && plan1.speaker.nickname === 'DummySinta');
-  assert.strictEqual(engine.onPlayerMessage(sender, 'DummySinta halo lagi'), null, 'sender cooldown');
+  const plan1 = engine.onPlayerMessage(sender, 'SintaAulia halo');
+  assert.ok(plan1 && plan1.speaker.nickname === 'SintaAulia');
+  assert.strictEqual(engine.onPlayerMessage(sender, 'SintaAulia halo lagi'), null, 'sender cooldown');
   assert.strictEqual(timers.length, 1);
   assert.ok(timers[0].ms >= 2500 && timers[0].ms <= 6000, `human delay ${timers[0].ms}`);
   timers[0].fn();
   const replyMsg = sentMsgs[sentMsgs.length - 1];
-  assert.strictEqual(replyMsg.profile.nickname, 'DummySinta');
+  assert.strictEqual(replyMsg.profile.nickname, 'SintaAulia');
   assert.ok(replyMsg.content.includes('KasReal'));
   // dummy sender never triggers a reply (no chains)
-  assert.strictEqual(engine.onPlayerMessage({ uid: 990000001, nickname: 'DummyRaka' }, 'halo mabar'), null);
+  assert.strictEqual(engine.onPlayerMessage({ uid: 990000001, nickname: 'RakaPratama' }, 'halo mabar'), null);
   // flag off -> engine inert
   const offEngine = dummyChat.createDummyChat({
     logger, now: () => nowMs, broadcast: () => 1, env: { FF22_DUMMY: '1', FF22_DUMMY_CHAT: '0' }
@@ -193,7 +195,7 @@ function decodeContent(typeName, bytes) {
   const textBytes = Buffer.from(textReq.encode(textReq.fromObject({
     sender_id: 990000001, // impersonation attempt: must be overwritten
     channel_id: 7, channel_type: 5, content: 'halo semua, mabar yuk',
-    profile: { nickname: 'DummyRaka' }
+    profile: { nickname: 'RakaPratama' }
   })).finish());
   const before = sockChat.frames.length;
   const textRes = await tcpRouter.dispatch({

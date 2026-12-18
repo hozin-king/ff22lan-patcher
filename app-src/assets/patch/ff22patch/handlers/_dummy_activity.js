@@ -218,7 +218,7 @@ function groupMemberInfo(acc, mapIds) {
   const sel = acc.selected_items || {};
   return {
     account_id: Number(acc.uid),
-    nickname: acc.nickname || 'Dummy',
+    nickname: acc.nickname || 'Player',
     region: acc.region || 'ME',
     join_time: Math.floor(Date.now() / 1000),
     level: acc.level || 1,
@@ -245,7 +245,7 @@ function roomPlayerInfo(acc, groupId, mapId) {
   return {
     group_id: groupId || 1,
     account_id: Number(acc.uid),
-    nickname: acc.nickname || 'Dummy',
+    nickname: acc.nickname || 'Player',
     head_pic: sel.head_pic || 0,
     ready: true,
     banner_id: sel.banner_id || 0,
@@ -429,30 +429,30 @@ function dummyMails(account, nowMs = Date.now()) {
     {
       slot: 1, at: day * 86400 + 3600,
       title: 'Selamat datang di FF22 LAN',
-      content: 'Server LAN aktif. Pemain dummy menemani di lobby: mereka memberi like, ' +
-        'mengirim permintaan teman dan undangan main secara berkala. Selamat bermain!',
+      content: 'Server LAN aktif dan lobby lagi ramai. Teman-teman di lobby memberi like, ' +
+        'mengirim permintaan teman, dan mengajak mabar secara berkala. Selamat bermain!',
       sender: null
     },
     {
       slot: 2, at: Math.floor(nowMs / 1000) - (b % 4) * 900,
-      title: sender ? `Salam dari ${sender.nickname}` : 'Salam dari guild dummy',
+      title: sender ? `Salam dari ${sender.nickname}` : 'Salam dari teman guild',
       content: sender
-        ? `${sender.nickname} dari ${clanInfo ? clanInfo.clan_name : 'guild dummy'} menyapa. ` +
-          `Sudah ${Math.max(0, Number(s.total_dummy_likes || 0))} like dummy terkumpul untukmu. ` +
-          'Mampir ke daftar room, banyak room dummy yang menunggu.'
-        : 'Guild dummy aktif hari ini.',
+        ? `${sender.nickname} dari ${clanInfo ? clanInfo.clan_name : 'guild kami'} menyapa. ` +
+          `Sudah ${Math.max(0, Number(s.total_dummy_likes || 0))} like terkumpul untukmu. ` +
+          'Mampir ke daftar room, banyak custom room yang menunggu pemain.'
+        : 'Teman-teman guild aktif hari ini.',
       sender
     },
     {
       slot: 3, at: Math.floor(nowMs / 1000) - 600,
-      title: inviter ? `Undangan main dari ${inviter.nickname}` : 'Undangan main dummy',
+      title: inviter ? `Undangan main dari ${inviter.nickname}` : 'Undangan main bareng',
       content: invite
         ? (invite.kind === 'group'
-          ? `${inviter ? inviter.nickname : 'Dummy'} mengundangmu ke grup ${invite.group_id}. ` +
+          ? `${inviter ? inviter.nickname : 'Temanmu'} mengundangmu ke grup ${invite.group_id}. ` +
             'Terima undangan grup di lobby untuk bergabung.'
-          : `${inviter ? inviter.nickname : 'Dummy'} mengundangmu ke custom room ${invite.room_id}. ` +
+          : `${inviter ? inviter.nickname : 'Temanmu'} mengundangmu ke custom room ${invite.room_id}. ` +
             'Buka daftar room dan masuk untuk bergabung.')
-        : 'Undangan dummy berikutnya segera datang.',
+        : 'Undangan main berikutnya segera datang.',
       sender: inviter
     }
   ];
@@ -508,8 +508,8 @@ function marqueeLines(account, nowMs = Date.now()) {
   const online = roster(account).filter((a) => a.ff22_dummy_online);
   const star = online.length ? online[hash(Number(account.uid) ^ 0x9a90, b) % online.length] : null;
   const lines = [
-    `Lobby FF22 LAN ramai: ${online.length} pemain dummy online, 4 guild dummy aktif, ` +
-      `${dummyRooms(nowMs).length} custom room dummy menunggu di daftar room.`
+    `Lobby FF22 LAN ramai: ${online.length} pemain online, 4 guild aktif, ` +
+      `${dummyRooms(nowMs).length} custom room menunggu pemain di daftar room.`
   ];
   if (star) {
     lines.push(`${star.nickname} (${star.clan.name}) sedang online — ajak main atau terima undangannya.`);
@@ -529,14 +529,14 @@ function marqueeLines(account, nowMs = Date.now()) {
 // server can actually run each mode is the match layer's concern.
 // ---------------------------------------------------------------------------
 const ROOM_SPECS = Object.freeze([
-  { name: 'Dummy BR Santai', map_id: 1, game_mode: 1, group_mode: 3, max_member_num: 8, base_members: 5 },
-  { name: 'Dummy BR Rank Push', map_id: 1, game_mode: 1, group_mode: 3, max_member_num: 8, base_members: 6 },
-  { name: 'Dummy CS 4v4', map_id: 1, game_mode: 15, group_mode: 3, max_member_num: 8, base_members: 6 },
-  { name: 'Dummy CS Santai', map_id: 1, game_mode: 15, group_mode: 3, max_member_num: 8, base_members: 4 },
-  { name: 'Dummy TDM Aim', map_id: 1, game_mode: 24, group_mode: 3, max_member_num: 8, base_members: 5 },
-  { name: 'Dummy Training Ground', map_id: 7, game_mode: 23, group_mode: 3, max_member_num: 8, base_members: 3 },
-  { name: 'Dummy Lone Wolf', map_id: 11, game_mode: 43, group_mode: 0, max_member_num: 4, base_members: 2 },
-  { name: 'Dummy Room Jambi', map_id: 1, game_mode: 15, group_mode: 3, max_member_num: 8, base_members: 7 }
+  { name: 'BR Santai Mabar', map_id: 1, game_mode: 1, group_mode: 3, max_member_num: 8, base_members: 5 },
+  { name: 'BR Push Rank', map_id: 1, game_mode: 1, group_mode: 3, max_member_num: 8, base_members: 6 },
+  { name: 'CS 4v4 Seru', map_id: 1, game_mode: 15, group_mode: 3, max_member_num: 8, base_members: 6 },
+  { name: 'CS Santai Aja', map_id: 1, game_mode: 15, group_mode: 3, max_member_num: 8, base_members: 4 },
+  { name: 'TDM Latihan Aim', map_id: 1, game_mode: 24, group_mode: 3, max_member_num: 8, base_members: 5 },
+  { name: 'Training Ground Santai', map_id: 7, game_mode: 23, group_mode: 3, max_member_num: 8, base_members: 3 },
+  { name: 'Lone Wolf 1v1', map_id: 11, game_mode: 43, group_mode: 0, max_member_num: 4, base_members: 2 },
+  { name: 'Room Anak Jambi', map_id: 1, game_mode: 15, group_mode: 3, max_member_num: 8, base_members: 7 }
 ]);
 
 function isDummyRoomId(id) {

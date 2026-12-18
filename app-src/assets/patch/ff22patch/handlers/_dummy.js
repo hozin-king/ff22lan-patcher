@@ -47,47 +47,47 @@ function enabled(env = process.env) {
 // ---------------------------------------------------------------------------
 const CLAN_SPECS = Object.freeze([
   {
-    name: 'Dummy Nusantara', level: 6, honor: 128400, honorWeek: 8420, race: 3120, war: 5400,
-    slogan: 'Guild dummy FF22 LAN', announcement: 'Guild contoh untuk server LAN. Selamat datang!',
+    name: 'Garuda Nusantara', level: 6, honor: 128400, honorWeek: 8420, race: 3120, war: 5400,
+    slogan: 'Satu hati, satu booyah', announcement: 'Selamat datang di Garuda Nusantara! Aktif, kompak, dan saling bantu ya.',
     members: [
-      { nickname: 'DummyRaka', level: 68, points: 3650, kills: 1840, wins: 132, games: 640, liked: 912, online: true, elite: true, badges: 24 },
-      { nickname: 'DummySinta', level: 64, points: 3380, kills: 1512, wins: 118, games: 590, liked: 845, online: true, elite: true, badges: 19 },
-      { nickname: 'DummyBima', level: 59, points: 3010, kills: 1204, wins: 96, games: 540, liked: 610, online: false, elite: false, badges: 7 },
-      { nickname: 'DummyPutri', level: 56, points: 2920, kills: 1120, wins: 88, games: 515, liked: 540, online: true, elite: false, badges: 8 },
-      { nickname: 'DummyGalih', level: 53, points: 2740, kills: 990, wins: 74, games: 480, liked: 430, online: true, elite: false, badges: 5 }
+      { nickname: 'RakaPratama', level: 68, points: 3650, kills: 1840, wins: 132, games: 640, liked: 912, online: true, elite: true, badges: 24 },
+      { nickname: 'SintaAulia', level: 64, points: 3380, kills: 1512, wins: 118, games: 590, liked: 845, online: true, elite: true, badges: 19 },
+      { nickname: 'BimaNugraha', level: 59, points: 3010, kills: 1204, wins: 96, games: 540, liked: 610, online: false, elite: false, badges: 7 },
+      { nickname: 'PutriAyu', level: 56, points: 2920, kills: 1120, wins: 88, games: 515, liked: 540, online: true, elite: false, badges: 8 },
+      { nickname: 'GalihHeadshot', level: 53, points: 2740, kills: 990, wins: 74, games: 480, liked: 430, online: true, elite: false, badges: 5 }
     ]
   },
   {
-    name: 'Dummy Booyah Squad', level: 5, honor: 96400, honorWeek: 6210, race: 2480, war: 4100,
-    slogan: 'Booyah tiap hari (dummy)', announcement: 'Squad contoh. Main santai, tetap booyah.',
+    name: 'Booyah Squad ID', level: 5, honor: 96400, honorWeek: 6210, race: 2480, war: 4100,
+    slogan: 'Booyah tiap hari, gas terus', announcement: 'Main santai, tetap booyah. Yang penting kompak!',
     members: [
-      { nickname: 'DummyDewi', level: 62, points: 3240, kills: 1398, wins: 104, games: 560, liked: 733, online: true, elite: true, badges: 15 },
-      { nickname: 'DummyFajar', level: 57, points: 2860, kills: 1087, wins: 81, games: 505, liked: 502, online: true, elite: false, badges: 6 },
-      { nickname: 'DummyLaras', level: 54, points: 2640, kills: 940, wins: 70, games: 470, liked: 455, online: false, elite: false, badges: 4 },
-      { nickname: 'DummyIntan', level: 50, points: 2380, kills: 820, wins: 59, games: 435, liked: 380, online: true, elite: false, badges: 4 },
-      { nickname: 'DummyBagus', level: 47, points: 2190, kills: 720, wins: 51, games: 405, liked: 310, online: false, elite: false, badges: 2 }
+      { nickname: 'DewiLestari', level: 62, points: 3240, kills: 1398, wins: 104, games: 560, liked: 733, online: true, elite: true, badges: 15 },
+      { nickname: 'FajarRamadhan', level: 57, points: 2860, kills: 1087, wins: 81, games: 505, liked: 502, online: true, elite: false, badges: 6 },
+      { nickname: 'LarasWati', level: 54, points: 2640, kills: 940, wins: 70, games: 470, liked: 455, online: false, elite: false, badges: 4 },
+      { nickname: 'IntanPermata', level: 50, points: 2380, kills: 820, wins: 59, games: 435, liked: 380, online: true, elite: false, badges: 4 },
+      { nickname: 'BagusBooyah', level: 47, points: 2190, kills: 720, wins: 51, games: 405, liked: 310, online: false, elite: false, badges: 2 }
     ]
   },
   {
-    name: 'Dummy Jambi Elite', level: 4, honor: 71200, honorWeek: 4980, race: 1890, war: 3200,
-    slogan: 'Elite dari Jambi (dummy)', announcement: 'Guild contoh daerah. Salam dari Jambi!',
+    name: 'Jambi Elite', level: 4, honor: 71200, honorWeek: 4980, race: 1890, war: 3200,
+    slogan: 'Elite dari Jambi, salam booyah', announcement: 'Anak Jambi merapat! Main bareng tiap malam, salam booyah!',
     members: [
-      { nickname: 'DummyAndi', level: 60, points: 3120, kills: 1266, wins: 92, games: 530, liked: 588, online: true, elite: false, badges: 9 },
-      { nickname: 'DummyRina', level: 55, points: 2710, kills: 1015, wins: 74, games: 485, liked: 471, online: false, elite: true, badges: 11 },
-      { nickname: 'DummyYoga', level: 51, points: 2430, kills: 812, wins: 58, games: 430, liked: 360, online: true, elite: false, badges: 3 },
-      { nickname: 'DummyMaya', level: 49, points: 2310, kills: 760, wins: 54, games: 415, liked: 335, online: true, elite: false, badges: 3 },
-      { nickname: 'DummyDimas', level: 46, points: 2120, kills: 660, wins: 45, games: 380, liked: 285, online: false, elite: false, badges: 2 }
+      { nickname: 'AndiKurnia', level: 60, points: 3120, kills: 1266, wins: 92, games: 530, liked: 588, online: true, elite: false, badges: 9 },
+      { nickname: 'RinaMarlina', level: 55, points: 2710, kills: 1015, wins: 74, games: 485, liked: 471, online: false, elite: true, badges: 11 },
+      { nickname: 'YogaRushID', level: 51, points: 2430, kills: 812, wins: 58, games: 430, liked: 360, online: true, elite: false, badges: 3 },
+      { nickname: 'MayaAnggraini', level: 49, points: 2310, kills: 760, wins: 54, games: 415, liked: 335, online: true, elite: false, badges: 3 },
+      { nickname: 'DimasAditya', level: 46, points: 2120, kills: 660, wins: 45, games: 380, liked: 285, online: false, elite: false, badges: 2 }
     ]
   },
   {
-    name: 'Dummy Santai LAN', level: 3, honor: 43800, honorWeek: 3015, race: 1210, war: 1980,
-    slogan: 'Santai saja (dummy)', announcement: 'Guild contoh untuk pemain santai di LAN.',
+    name: 'Santuy Squad LAN', level: 3, honor: 43800, honorWeek: 3015, race: 1210, war: 1980,
+    slogan: 'Santai saja, yang penting happy', announcement: 'Buat yang main santai sepulang kerja atau sekolah. Mabar yuk!',
     members: [
-      { nickname: 'DummyTania', level: 52, points: 2520, kills: 884, wins: 63, games: 445, liked: 402, online: true, elite: false, badges: 5 },
-      { nickname: 'DummyRizki', level: 48, points: 2280, kills: 701, wins: 49, games: 398, liked: 318, online: false, elite: false, badges: 2 },
-      { nickname: 'DummyNadia', level: 45, points: 2050, kills: 566, wins: 38, games: 352, liked: 274, online: true, elite: false, badges: 1 },
-      { nickname: 'DummySari', level: 43, points: 1960, kills: 520, wins: 34, games: 330, liked: 240, online: true, elite: false, badges: 1 },
-      { nickname: 'DummyEko', level: 40, points: 1840, kills: 460, wins: 29, games: 305, liked: 205, online: false, elite: false, badges: 0 }
+      { nickname: 'TaniaRahma', level: 52, points: 2520, kills: 884, wins: 63, games: 445, liked: 402, online: true, elite: false, badges: 5 },
+      { nickname: 'RizkiPushRank', level: 48, points: 2280, kills: 701, wins: 49, games: 398, liked: 318, online: false, elite: false, badges: 2 },
+      { nickname: 'NadiaSafitri', level: 45, points: 2050, kills: 566, wins: 38, games: 352, liked: 274, online: true, elite: false, badges: 1 },
+      { nickname: 'SariWulandari', level: 43, points: 1960, kills: 520, wins: 34, games: 330, liked: 240, online: true, elite: false, badges: 1 },
+      { nickname: 'EkoSantuy', level: 40, points: 1840, kills: 460, wins: 29, games: 305, liked: 205, online: false, elite: false, badges: 0 }
     ]
   }
 ]);
@@ -248,7 +248,7 @@ function buildDummyAccount(clanIndex, memberIndex, region) {
       battle_tag: [],
       social_tag: [],
       mode_prefer: 0,
-      signature: 'Pemain dummy FF22 LAN',
+      signature: 'Main santai, yang penting kompak',
       rank_show: 1,
       battle_tag_count: []
     },
