@@ -40,7 +40,7 @@ async function handleGetFriendRequestList(reqObj, ctx) {
 
 module.exports = {
   endpoint: 'GetFriendRequestList',
-  reqType: null,
+  reqType: 'Empty',
   resType: 'AccountInfoBasicBundleRes',
   handler: handleGetFriendRequestList
 };

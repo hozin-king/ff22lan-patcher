@@ -220,7 +220,7 @@ function groupMemberInfo(acc, mapIds) {
   return {
     account_id: Number(acc.uid),
     nickname: acc.nickname || 'Player',
-    region: acc.region || 'ME',
+    region: acc.region || 'ID',
     join_time: Math.floor(Date.now() / 1000),
     level: acc.level || 1,
     avatar_id: sel.avatar_id || 101000001,

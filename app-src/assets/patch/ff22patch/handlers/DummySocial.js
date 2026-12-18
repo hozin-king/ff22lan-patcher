@@ -243,7 +243,7 @@ async function handleGetRecommendedFriend(reqObj, ctx) {
 module.exports = {
   endpoints: [
     { endpoint: 'FuzzySearchClanByName', reqType: 'CSClanNameReq', resType: 'CSClanInfoBundleRes', handler: handleFuzzySearchClanByName },
-    { endpoint: 'GetRandomClanList', reqType: null, resType: 'CSClanInfoBundleRes', handler: handleGetRandomClanList },
+    { endpoint: 'GetRandomClanList', reqType: 'Empty', resType: 'CSClanInfoBundleRes', handler: handleGetRandomClanList },
     { endpoint: 'GetClanInfoByClanID', reqType: 'CSClanInfoReq', resType: 'ClanInfo', handler: handleGetClanInfoByClanID },
     { endpoint: 'GetClanApplicantListByClanID', reqType: 'CSClanIDReq', resType: 'AccountInfoBasicBundleRes', handler: handleGetClanApplicantListByClanID },
     { endpoint: 'RequestJoinClan', reqType: 'CSJoinClanReq', resType: 'Empty', handler: handleRequestJoinClan },

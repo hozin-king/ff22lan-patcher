@@ -795,3 +795,59 @@ Terukur di VM (rakitan full server-v3 + overlay, `FF22_DUMMY=1`, median
 - Handler lobby umum tetap sub-ms (GetScrollMarquee p50 0,44 ms,
   GetFriend 0,40 ms, Leaderboard 0,62 ms, GetBackpack 0,07 ms,
   termasuk encode respons).
+## v2.20.0 — regresi log perangkat 18 Des 2026
+
+- `LoginGetBroadcast` kini punya overlay: marquee lobby yang benar-benar
+  dipanggil klien (di log, `GetScrollMarquee` tidak pernah dipanggil)
+  tidak lagi baris stok `SMOKEY DEV WELCOMES YOU ALL` en/ME 97 B,
+  melainkan liveops + marquee random + nama blink berwarna-warni yang
+  sama dengan `GetScrollMarquee`, bahasa `ind`/`id`/`en`, region akun
+  (default `ID`), dan `broadcast_messages` cermin baris yang sama.
+  Tanpa akun (pre-auth) pool generik bergilir tetap mengganti SMOKEY.
+- `ClanInfo.misc` dummy guild: `''` → `'{}'` (JSON valid). String kosong
+  membuat LitJson klien melempar `InvalidOperationException` di
+  `ClanInfo.GetExtendTimeFromMiscellaneous` sesudah `GetRandomClanList`.
+  Default region dummy `ME` → `ID`.
+- Pet terpilih tanpa skin/skill (`1300000119`, `pet_skin_id=0`,
+  `pet_skill_id=0` di semua jalur; klien tidak pernah mengirim
+  `SelectPetSkin`/`SelectPetSkill` karena `GetPetList` mengirim semua
+  skin `pet_id=0`/`is_selected=false` dan `skills` kosong):
+  `normalizePetState` kini memberi default skin pet terpilih dari
+  pasangan pet→skin yang dikenal (tabel dummy yang sama,
+  `1300000119 → 1310000121`; fallback struktural blok skin pertama
+  untuk pet gaya lama) kecuali pemain eksplisit melepas skin
+  (`skin_deselected`), dan skill terpilih default per-pet. Batas jujur:
+  katalog skill pet tidak ada di data server, jadi ID skill default
+  adalah placeholder stabil = id pet itu sendiri, tertimpa permanen
+  begitu klien memilih skill asli via `SelectPetSkill` — penerimaan
+  klien atas placeholder ini wajib diverifikasi di perangkat.
+  `GetPetList` kini mengisi kepemilikan skin (`pet_id` dari record
+  terpasang / pasangan dikenal, `is_selected` untuk skin terpilih)
+  dan daftar `skills` terisi.
+- Unknown reqType tercatat: 25 endpoint di log
+  (`GetFriendRequestList`, `GetUnlockedFittingSlots`,
+  `GetMysteryShopInfoList`, `GetAvatarAwakenTaskInfo`,
+  `GetEPSubscriptionBonusStatus`, `GetInstallmentItems`,
+  `GetAccountFreshInfo`, `GetChummyState`, `GetLimitedEventOpenInfo`,
+  `GetGachaInfo`, `GetLimitedChestInfo`, `GetBingoRewardsInfo`,
+  `GetDiscountStore`, `GetPayBundleWindowDesc`, `GetLuckyWheelDesc`,
+  `GetVipCardDescs`, `GetPetList`, `GetManualCollectInfo`,
+  `GetFestivalAttendanceInfo`, `GetAccountSubscriptions`,
+  `GetVipCardInfo`, `GetVipCardStoreInfo`,
+  `GetManualAllWeaponRewardStates`, `GetManualAllMapRewardStates`,
+  `GetRandomClanList`). Yang dimiliki overlay reqType-nya diperbaiki
+  `null` → `'Empty'`; yang dimiliki handler basis/generik dengan data
+  tetap tercatat di sini (overlay tidak menimpanya agar data tidak
+  hilang). 10 stub kosong (`resBytes=0`:
+  `GetAvatarAwakenTaskInfo`, `GetEPSubscriptionBonusStatus`,
+  `GetInstallmentItems`, `GetChummyState`, `GetLimitedChestInfo`,
+  `GetPayBundleWindowDesc`, `GetVipCardDescs`,
+  `GetAccountSubscriptions`, `GetVipCardInfo`, `GetVipCardStoreInfo`)
+  kini handler eksplisit `handlers/LobbyStubs.js` berbentuk proto yang
+  benar + reqType `Empty`; katalog VIP/subscription/chummy/
+  installment/limited-chest/pay-bundle/awaken tidak ada di data
+  server, jadi isinya kosong berbentuk benar, tidak dikarang.
+- Bukti: `FF22_DUMMY=1 node tests/v220-regressions.test.js` ALL PASS
+  (rakitan server asli + overlay), plus `skill-loadout`,
+  `dummy-social`, `dummy-lobby-tabs`, `bot-skin`, `proto-descriptor`.
+

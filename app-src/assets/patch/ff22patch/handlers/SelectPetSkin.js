@@ -25,6 +25,9 @@ async function handler(reqObj, ctx) {
         && (!isSelected || !skinId || owned.skins.includes(skinId))) {
       const record = petRecord(account, petId, true);
       record.skin_id = isSelected ? skinId : 0;
+      // Explicit deselect must survive normalizePetState's selected-pet
+      // skin default; selecting a skin clears the flag again.
+      record.skin_deselected = !isSelected;
       normalizePetState(account);
       await repo.save(account);
       Object.assign(authenticated, account);

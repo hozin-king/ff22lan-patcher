@@ -302,7 +302,7 @@ module.exports = {
     { endpoint: 'ChooseRankingCards', reqType: 'CSChooseRankingCardsReq', resType: 'CSGetSelectedItemsRes', handler: handleChooseRankingCards },
     { endpoint: 'UnlockFittingSlot', reqType: 'CSUnlockFittingSlotReq', resType: 'Empty', handler: handleUnlockFittingSlot },
     { endpoint: 'SaveFittingSlot', reqType: 'CSSaveFittingSlotReq', resType: 'CSSaveFittingSlotRes', handler: handleSaveFittingSlot },
-    { endpoint: 'GetUnlockedFittingSlots', reqType: null, resType: 'CSGetUnlockedFittingSlotsRes', handler: handleGetUnlockedFittingSlots },
+    { endpoint: 'GetUnlockedFittingSlots', reqType: 'Empty', resType: 'CSGetUnlockedFittingSlotsRes', handler: handleGetUnlockedFittingSlots },
     { endpoint: 'OpenOptionalBundle', reqType: 'CSOpenOptionalBundleReq', resType: 'CSOpenBundleRes', handler: handleOpenOptionalBundle },
     { endpoint: 'GetTreasureBox', reqType: null, resType: 'CSGetTreasureBoxRes', handler: handleGetTreasureBox }
   ],

@@ -39,24 +39,40 @@ korup ditolak tanpa menulis.
 - Basis Head `902000326`, Banner `901000300`: `idx%8` mendarat di
   rentang heroic (`901000307`/`902000333` = pasangan heroic S18 di
   `db/rank.js`); semua ID +0..+7 ada di `items.json`.
-- Template: Level 60, Rank 19 (Heroic), Emotes
-  (Dragon Fist/Evil Dragon/Thunder/LOL), Shows 17 ID: Evo level 7
+- Template: Level 60, Rank 19 (Heroic). Emotes
+  (Dragon Fist/Evil Dragon/Thunder/LOL) + Shows 17 ID (Evo level 7
   untuk 8 senjata + backpack/vehicle/parachute/skyboard/loot box/
-  pin/flight/group anim/music (kategori CollectionSubType, semua
-  ada di `items.json`).
+  pin/flight/group anim/music, semua ada di `items.json`) TIDAK lagi
+  ditulis sebagai slice header absolut di template statis: slot
+  template+136/+200 tidak punya relokasi `R_AARCH64_RELATIVE`
+  (terbukti 52.121 relokasi, tidak satu pun di kedua slot; pointer
+  clothes `brBotCosmetics` punya), jadi VA cave tidak pernah
+  di-rebase loader — crash perangkat 18 Des 2026
+  `PlayerJoin -> Writer.U32List` fault addr `0x5960dc` persis VA
+  array Shows, pada join bot BR pertama (`sendBRBotJoinsTo`).
+  Perbaikan v2.20.0: template Emotes/Shows tetap nil, hook di
+  `0x4ebf74` (sesudah `spawnBRBots` menyalin template ke
+  `sp+0x1b0`) ke rutin cave `spawn_fill` (`0x596200`) yang mengisi
+  slice header dengan alamat ADR (ter-rebase runtime), menjalankan
+  instruksi tergeser `ldr x3,[sp,#0x180]`, lalu resume `0x4ebf78`.
 - Terintegrasi ke `MatchServerPatches.java` (20 entri baru + PHDR
   `0x586800`; tiga salinan byte-identik).
 
 ## Tes (`test_bot_skin.py`, lolos)
 
 - Patch dari `integration-work/final.so` →
-  SHA-256 `eec19b328c6fbb5686752b4085844383e3b8154e3f8dd9646ca170e631cecaf0`,
-  idempotent byte-per-byte, diff 363 byte hanya di situs yang
+  SHA-256 `eced4abec1e74c675e1e5b63f6d96a602f191974ef3e9aa3b200b90477ff62f0`
+  (rantai penuh + waiting-island:
+  `3605d2b865bf3a41be5ef4df6365e41bed86ce4aa562147806cc34a4469adfd0`),
+  idempotent byte-per-byte, diff 398 byte hanya di situs yang
   dideklarasikan, cave training/CS/behavior/plane-drop/spawn-ground
   tidak berubah, flip 1 byte di tiap situs (pra & pasca) ditolak.
+  Tes juga membuktikan slot slice template tidak terelokasi, template
+  tidak memuat VA cave absolut, dan target ADR `spawn_fill` persis
+  array emotes/shows.
 - 74 ID kosmetik tertanam semua ada di `items.json` server.
-- 137 entri Java diterapkan ke binary asli; semua situs bot-skin
-  sama dengan hasil rantai Python.
+- 147 entri Java diterapkan ke binary asli; semua situs bot-skin
+  sama dengan hasil rantai Python (hash rantai penuh Java == skrip).
 
 ## Batas jujur
 

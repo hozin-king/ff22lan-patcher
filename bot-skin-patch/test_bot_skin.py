@@ -60,17 +60,74 @@ for i, (avatar, skill, clothes) in enumerate(pbs.COSMETICS):
     assert list(got) == clothes
 print('8 cosmetics sets: avatar/skill/clothes lengths preserved')
 
-# Template + cave arrays.
+# Template + cave arrays. Regression (device crash 18 Dec 2026,
+# PlayerJoin U32List fault addr 0x5960dc = Shows array VA): the static
+# template must NOT carry absolute slice pointers -- template+136/+200
+# have no R_AARCH64_RELATIVE relocation, so the loader never rebases
+# them. Emotes/Shows stay nil in the template; the spawn_fill cave
+# routine installs ADR (runtime-rebased) slice headers after
+# spawnBRBots copies the template to sp+0x1b0.
 t = pbs.off(0x5C8CF8)
-eptr, eln, ecap = struct.unpack('<QQQ', patched[t + 136:t + 160])
-assert (eln, ecap) == (len(pbs.EMOTES), len(pbs.EMOTES))
-assert list(struct.unpack('<4i', patched[pbs.off(eptr):pbs.off(eptr) + 16])) == pbs.EMOTES
+assert patched[t + 136:t + 160] == bytes(24), 'template emotes not nil'
+assert patched[t + 200:t + 224] == bytes(24), 'template shows not nil'
 assert struct.unpack('<ii', patched[t + 188:t + 196]) == (60, 19)
-sptr, sln, scap = struct.unpack('<QQQ', patched[t + 200:t + 224])
-assert sln == scap == len(pbs.SHOWS)
-assert list(struct.unpack('<%di' % sln,
-             patched[pbs.off(sptr):pbs.off(sptr) + 4 * sln])) == pbs.SHOWS
-print('template level/rank/emotes/shows slices point into cave')
+for label, vals in (('emotes', pbs.EMOTES), ('shows', pbs.SHOWS)):
+    va = pbs.LABELS[label]
+    got = struct.unpack('<%di' % len(vals),
+                        patched[pbs.off(va):pbs.off(va) + 4 * len(vals)])
+    assert list(got) == vals, label
+# No absolute cave VA anywhere in the patched template.
+for i in range(0, 280 - 7, 8):
+    q = struct.unpack_from('<Q', patched, t + i)[0]
+    assert not (pbs.CAVE_VA <= q < pbs.CAVE_VA + pbs.CAVE_SIZE), hex(i)
+# Relocation proof on the pre-stage binary: cosmetics clothes pointer
+# slot is relocated, template emotes/shows slots are not.
+dyn_off = None
+for i in range(10):
+    typ, _f, o, _va, _pa, fsz, _msz, _al = struct.unpack_from(
+        '<IIQQQQQQ', final, 0x40 + i * 56)
+    if typ == 2:
+        dyn_off, dyn_sz = o, fsz
+tags = {}
+for j in range(dyn_sz // 16):
+    tag, val = struct.unpack_from('<qQ', final, dyn_off + j * 16)
+    tags[tag] = val
+    if tag == 0:
+        break
+reloc_offs = set()
+for k in range(tags[8] // 24):
+    r_off, r_info, _add = struct.unpack_from(
+        '<QQq', final, tags[7] - 0x10000 + k * 24)
+    assert (r_info & 0xFFFFFFFF) == 1027  # R_AARCH64_RELATIVE
+    reloc_offs.add(r_off)
+assert 0x118D358 in reloc_offs, 'cosmetics clothes ptr relocated'
+assert 0x5C8CF8 + 136 not in reloc_offs, 'template emotes unrelocated'
+assert 0x5C8CF8 + 200 not in reloc_offs, 'template shows unrelocated'
+print('relocations:', len(reloc_offs),
+      'template slice slots unrelocated (crash root cause)')
+# Hook at 0x4ebf74 branches to spawn_fill; routine ADR targets are the
+# emotes/shows arrays, displaced ldr runs, resume branch to 0x4ebf78.
+def word_at(data, va):
+    return struct.unpack_from('<I', data, va - 0x10000)[0]
+def branch_target(data, va):
+    w = word_at(data, va)
+    assert w & 0x7C000000 == 0x14000000, (hex(va), hex(w))
+    d = w & 0x3FFFFFF
+    return va + (d - (1 << 26) if d & (1 << 25) else d) * 4
+def adr_target(data, va):
+    w = word_at(data, va)
+    assert w & 0x9F000000 == 0x10000000, (hex(va), hex(w))
+    imm = ((w >> 5) & 0x7FFFF) << 2 | (w >> 29) & 3
+    if imm & (1 << 20):
+        imm -= 1 << 21
+    return va + imm
+fill = pbs.LABELS['spawn_fill']
+assert branch_target(patched, 0x4EBF74) == fill
+assert adr_target(patched, fill + 4) == pbs.LABELS['emotes']
+assert adr_target(patched, fill + 20) == pbs.LABELS['shows']
+assert word_at(patched, fill + 36) == 0xF940C3E3  # ldr x3,[sp,#0x180]
+assert branch_target(patched, fill + 40) == 0x4EBF78
+print('template nil slices; spawn_fill ADR emotes/shows + resume ok')
 
 # Every cosmetic id exists in server items.json.
 with zipfile.ZipFile(ROOT / 'server-full' / 'ff22server-full.zip') as z:

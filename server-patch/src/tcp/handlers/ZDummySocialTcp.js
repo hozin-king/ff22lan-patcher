@@ -473,7 +473,7 @@ async function materializeDummyGroup(captainId, ctx) {
   const memberRecord = (acc) => {
     const sel = acc.selected_items || {};
     return {
-      account_id: Number(acc.uid), nickname: acc.nickname, region: acc.region || 'ME',
+      account_id: Number(acc.uid), nickname: acc.nickname, region: acc.region || 'ID',
       join_time: Math.floor(Date.now() / 1000), level: acc.level || 1,
       avatar_id: sel.avatar_id || 101000001, skin_color: sel.skin_color || 38,
       clothes: Array.isArray(sel.clothes) ? [...sel.clothes] : [], ready: true, rank: acc.rank || 1,
@@ -485,7 +485,7 @@ async function materializeDummyGroup(captainId, ctx) {
   };
   const group = {
     id: Number(captainId), // client derives leader from group_id == captain uid
-    region: ctx.account.region || captain.region || 'ME',
+    region: ctx.account.region || captain.region || 'ID',
     auto_group: true,
     group_mode: 3, // QUAD
     map_ids: [1],

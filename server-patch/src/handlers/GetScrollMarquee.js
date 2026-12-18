@@ -32,16 +32,18 @@ async function handler(reqObj, ctx) {
   // The client filters marquee rows by language (and region): the old
   // payload shipped the liveops line as en/BR and the dummy lines as
   // id/<account region>, so an Indonesian client in another region saw
-  // neither set reliably. Emit every line in BOTH id and en, tagged with
-  // the caller's own region, so whichever locale the client asks for is
-  // populated.
+  // neither set reliably. The device client asks lang_name='ind'
+  // (LoginGetBroadcast req, 18 Dec 2026) while other paths use 'id';
+  // emit every line in ind, id AND en, tagged with the caller's own
+  // region (ID default, never the stock en/ME pair), so whichever
+  // locale the client filters by is populated.
   const region = (ctx.account && ctx.account.region) || 'ID';
   const lines = [text];
   if (dummy.enabled() && ctx.account) {
     lines.push(...activity.marqueeLines(ctx.account));
   }
   const scrollMarquees = [];
-  for (const language of ['id', 'en']) {
+  for (const language of ['ind', 'id', 'en']) {
     lines.forEach((content, i) => {
       scrollMarquees.push({
         language,

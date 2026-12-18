@@ -10,9 +10,19 @@
  * 244.  Every entry point that can expose or hand off a loadout therefore
  * normalises through this module instead of copying fragments by hand.
  *
- * Skill IDs are taken only from db/avatars' catalogue.  Pet skill IDs are
- * never invented: they are persisted only when the client selects one via
- * SelectPetSkill (or when an older account record already contains one).
+ * Skill IDs are taken only from db/avatars' catalogue.  Pet defaults:
+ * device log 18 Dec 2026 showed a selected pet (1300000119) with
+ * pet_skin_id=0 / pet_skill_id=0 on EVERY path (LoginGetProfile,
+ * GetPlayerPersonalShow, GetPetList, MatchmakingStart) and the client
+ * never sent SelectPetSkin/SelectPetSkill -- GetPetList shipped every
+ * skin with pet_id=0/is_selected=false and an empty skills list, so
+ * there was nothing selectable to persist.  normalizePetState now
+ * defaults the SELECTED pet's skin (known pet->skin pairing below,
+ * the same pairs dummy accounts already ship; structural first-skin-
+ * in-block fallback for old-style pets) and selected skill (see
+ * defaultPetSkillId) when unset, unless the player explicitly
+ * deselected the skin (skin_deselected flag from SelectPetSkin).
+ * A real client SelectPetSkin/SelectPetSkill always overwrites.
  */
 
 const {
@@ -373,6 +383,58 @@ function accountFromLoadoutSnapshot(snapshot) {
 // Pet state
 // ---------------------------------------------------------------------------
 
+// Known pet -> skin pairings (same table dummy accounts ship in
+// _dummy.js DUMMY_PETS; every skin id exists in config/items.json).
+const DEFAULT_PET_SKINS = Object.freeze({
+  1300000101: 1310000103, 1300000119: 1310000121, 1300000118: 1310000122,
+  1300000117: 1310000123, 1300000115: 1310000115, 1300000114: 1310000114,
+  1300000113: 1310000113, 1300000112: 1310000112, 1300000091: 1310000095,
+  1300000081: 1310000083, 1300000061: 1310000064, 1300000051: 1310000054,
+  1300000041: 1310000044, 1300000031: 1310000034, 1300000021: 1310000024,
+  1300000011: 1310000013, 1300000001: 1310000003, 1300000111: 1310000111,
+  1300000116: 1310000124, 1300000120: 1310000125
+});
+
+function defaultPetSkinId(petId) {
+  const id = num(petId);
+  if (DEFAULT_PET_SKINS[id]) return DEFAULT_PET_SKINS[id];
+  // Old-style pets 1300000xx1 (xx = 00..10) own the skin block starting
+  // at the same suffix (1310000001.., 1310000011.., ... in items.json).
+  const suffix = id - 1300000000;
+  if (suffix >= 1 && suffix <= 101 && suffix % 10 === 1) {
+    return 1310000000 + suffix;
+  }
+  return 0;
+}
+
+/** Reverse of defaultPetSkinId for GetPetList skin ownership rows. */
+function petIdForSkinId(skinId) {
+  const id = num(skinId);
+  for (const [petId, skin] of Object.entries(DEFAULT_PET_SKINS)) {
+    if (skin === id) return Number(petId);
+  }
+  const suffix = id - 1310000000;
+  if (suffix >= 1 && suffix <= 101 && suffix % 10 === 1) {
+    return 1300000000 + suffix;
+  }
+  return 0;
+}
+
+/**
+ * Default selected pet skill.  No pet-skill catalogue exists in the
+ * server data (config/items.json has no pet-skill series and the
+ * client never sent SelectPetSkill in the device log), so this is a
+ * stable per-pet placeholder: the pet's own id, unique in the pet
+ * skill namespace and overwritten the moment the client selects a
+ * real skill.  It keeps pet_skill_id non-zero on every handoff path
+ * instead of shipping a selected pet with no skill at all; device
+ * verification must confirm the client accepts it (if it sends a
+ * real SelectPetSkill afterwards, that id wins and persists).
+ */
+function defaultPetSkillId(petId) {
+  return num(petId);
+}
+
 function cleanPetSkills(rawSkills, selectedSkillId) {
   const byId = new Map();
   for (const raw of Array.isArray(rawSkills) ? rawSkills : []) {
@@ -393,6 +455,14 @@ function cleanPetSkills(rawSkills, selectedSkillId) {
 function cleanPetRecord(raw, petId) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const selectedSkillId = num(src.selected_skill_id);
+  // A real client-selected skill replaces the placeholder default:
+  // drop the placeholder entry so skills list only real selections.
+  const placeholder = defaultPetSkillId(petId || src.id);
+  const rawSkills = selectedSkillId && selectedSkillId !== placeholder
+    ? (Array.isArray(src.skills) ? src.skills : [])
+      .filter((sk) => num(sk && (sk.skill_id != null ? sk.skill_id : sk.id))
+        !== placeholder)
+    : src.skills;
   return {
     id: num(petId || src.id),
     name: typeof src.name === 'string' ? src.name : '',
@@ -401,8 +471,9 @@ function cleanPetRecord(raw, petId) {
     skin_id: num(src.skin_id),
     actions: Array.isArray(src.actions)
       ? Array.from(new Set(src.actions.map(num).filter(Boolean))) : [],
-    skills: cleanPetSkills(src.skills, selectedSkillId),
-    selected_skill_id: selectedSkillId
+    skills: cleanPetSkills(rawSkills, selectedSkillId),
+    selected_skill_id: selectedSkillId,
+    skin_deselected: !!src.skin_deselected
   };
 }
 
@@ -437,6 +508,16 @@ function normalizePetState(account) {
       || (legacyPet && legacyPet.is_selected ? legacyPet.id : 0));
   if (selectedPetId && !pets[String(selectedPetId)]) {
     pets[String(selectedPetId)] = cleanPetRecord({}, selectedPetId);
+  }
+  if (selectedPetId) {
+    const record = pets[String(selectedPetId)];
+    if (!record.skin_id && !record.skin_deselected) {
+      record.skin_id = defaultPetSkinId(selectedPetId);
+    }
+    if (!record.selected_skill_id) {
+      record.selected_skill_id = defaultPetSkillId(selectedPetId);
+      record.skills = cleanPetSkills(record.skills, record.selected_skill_id);
+    }
   }
 
   account.pet_state = { selected_pet_id: selectedPetId, pets };
@@ -585,6 +666,9 @@ module.exports = {
   AVATAR_BY_SKILL_ID,
   accountFromLoadoutSnapshot,
   buildPetInfo,
+  defaultPetSkinId,
+  defaultPetSkillId,
+  petIdForSkinId,
   canonicalSkillId,
   ensureOwnedAvatarProfile,
   findProfile,

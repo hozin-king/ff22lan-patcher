@@ -10,6 +10,7 @@ const {
   buildPetInfo,
   isUnlockAll,
   normalizePetState,
+  petIdForSkinId,
   petLogFields,
   petRecord,
   wirePetInfo
@@ -46,7 +47,10 @@ function buildPetList(account) {
     const owner = pets.find((pet) => Number(pet.skin_id_proto || 0) === skinId);
     return {
       id: skinId, // harmless legacy alias; proto field is skin_id
-      pet_id: owner ? owner.id : 0,
+      // Ownership: equipped record first, then the known pet->skin
+      // pairing.  Shipping pet_id=0 for every skin (device log
+      // 18 Dec 2026) left the client nothing selectable.
+      pet_id: owner ? owner.id : petIdForSkinId(skinId),
       skin_id: skinId,
       is_selected: selectedSkinIds.has(skinId)
     };
@@ -88,7 +92,7 @@ function handleGetPetList(reqObj, ctx) {
 
 module.exports = {
   endpoint: 'GetPetList',
-  reqType: null,
+  reqType: 'Empty',
   resType: 'CSGetPetListRes',
   handler: handleGetPetList,
   buildPetList,

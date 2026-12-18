@@ -315,7 +315,7 @@ function buildDummyAccount(clanIndex, memberIndex, region) {
     nickname: spec.nickname,
     account_type: 0,
     v_badge: false,
-    region: region || 'ME',
+    region: region || 'ID',
     language: 1,
     level: spec.level,
     exp: (DUMMY_LEVEL_MIN_EXP[spec.level] || 0) + (uid % 997),
@@ -528,8 +528,11 @@ function buildClanInfo(clanIndex, region, extraMemberCount = 0) {
     clan_logo: '',
     announcement: clan.announcement,
     slogan: clan.slogan,
-    region: region || 'ME',
-    misc: '',
+    region: region || 'ID',
+    // Client ClanInfo.GetExtendTimeFromMiscellaneous LitJson-parses misc
+    // and reads .Count; '' left JsonData uninitialized ->
+    // InvalidOperationException (device log 18 Dec 2026). Valid JSON.
+    misc: '{}',
     vice_captains: String(viceId),
     honor_point: honorNow(clan, clanIndex, clan.honor),
     race_point: honorNow(clan, clanIndex, clan.race, 0x77),

@@ -13,10 +13,22 @@ Root causes fixed, all verified in the original binary disassembly:
     headpics/banners (901000307/902000333 are the S18 heroic pair in
     db/rank.js; every id in both +0..+7 ranges exists in items.json).
  3. The PlayerInfo template (VA 0x5c8cf8) carried Level=0, Rank=0 and nil
-    Emotes/Shows. It now carries Level=60, Rank=19 (Heroic), an emote
-    slice and a shows slice (Evo lv7 weapon skins for 8 weapons +
-    backpack/vehicle/parachute/skyboard/lootbox/pin/flight/group/music
-    collection ids, all present in items.json) in the new cave.
+    Emotes/Shows. Level/Rank become 60/19 (Heroic) in the template, but
+    the Emotes/Shows slice headers must NOT be written into the static
+    template: the template lives in a read-only LOAD segment and those
+    two slots have no R_AARCH64_RELATIVE relocation (verified: 52121
+    relocations, none at template+136/+200, while the pre-existing
+    brBotCosmetics clothes pointer does have one), so an absolute cave
+    VA stored there is never rebased by the loader. That was the
+    18 Dec 2026 device crash: PlayerJoin -> Writer.U32List faulted at
+    addr 0x5960dc, exactly the unrelocated Shows array VA, on the first
+    BR bot join (sendBRBotJoinsTo). Instead a hook right after
+    spawnBRBots copies the template to sp+0x1b0 (VA 0x4ebf74) jumps to
+    a cave routine that fills Emotes/Shows (Evo lv7 weapon skins for 8
+    weapons + backpack/vehicle/parachute/skyboard/lootbox/pin/flight/
+    group/music collection ids, all present in items.json) with
+    PC-relative ADR addresses, i.e. correctly rebased at runtime --
+    the same mechanism the botPlayer cave fill already used.
  4. equipBRBotWeapon built an EMPTY owned-skin map, so SkinForWeapon
     always fell through to weaponDefaultSkin. Flipping tbz->tbnz at
     VA 0x4edf54 makes the bot take the first skin from
@@ -189,6 +201,27 @@ def build_cave():
         labels[name] = CAVE_VA + arr_off + len(arrays)
         arrays += struct.pack('<%di' % len(vals), *vals)
 
+    # spawnBRBots template-copy fill routine at cave+0x200. x17 = the
+    # PlayerInfo copy at sp+0x1b0; ADR gives runtime (rebased) array
+    # addresses. Displaced instruction ldr x3,[sp,#0x180] runs last,
+    # then resume at 0x4ebf78.
+    spawn_items = []
+
+    def semit(word):
+        spawn_items.append(('insn', word))
+
+    semit(0x91000000 | (0x1B0 << 10) | (31 << 5) | 17)   # add x17, sp, #0x1b0
+    for label, field, length in (('emotes', 136, len(EMOTES)),
+                                 ('shows', 200, len(SHOWS))):
+        spawn_items.append(('adr', 16, label))
+        semit(str_x(16, 17, field))
+        semit(movz_x(16, length))
+        semit(stp_x(16, 16, 17, field + 8))
+    semit(0xF940C3E3)                                     # ldr x3, [sp, #0x180]
+    spawn_items.append(('b', 0x4EBF78))
+    labels['spawn_fill'] = CAVE_VA + 0x200
+    assert arr_off + len(arrays) <= 0x200, 'cave arrays overlap spawn_fill'
+
     out = bytearray(CAVE_SIZE)
     for i, item in enumerate(items):
         pc = CAVE_VA + i * 4
@@ -203,6 +236,15 @@ def build_cave():
         struct.pack_into('<I', out, i * 4, word)
     out[pool_off:pool_off + len(pool)] = pool
     out[arr_off:arr_off + len(arrays)] = arrays
+    for i, item in enumerate(spawn_items):
+        pc = labels['spawn_fill'] + i * 4
+        if item[0] == 'insn':
+            word = item[1]
+        elif item[0] == 'adr':
+            word = adr_x(item[1], pc, labels[item[2]])
+        else:
+            word = b_insn(pc, item[1])
+        struct.pack_into('<I', out, 0x200 + i * 4, word)
     return bytes(out), labels
 
 
@@ -241,11 +283,15 @@ def sites():
     struct.pack_into('<i', template, 32, 1)               # Role (unchanged)
     struct.pack_into('<i', template, 160, BATTLE_FLAG)    # unchanged
     orig_template = bytes(template)
-    struct.pack_into('<QQQ', template, 136, LABELS['emotes'], len(EMOTES), len(EMOTES))
+    # Emotes/Shows stay nil in the static template (no relocation for
+    # those slots -- see module docstring); the spawn_fill cave hook
+    # installs runtime-rebased slice headers after the template copy.
     struct.pack_into('<ii', template, 188, BOT_LEVEL, BOT_RANK)
-    struct.pack_into('<QQQ', template, 200, LABELS['shows'], len(SHOWS), len(SHOWS))
     out.append((off(0x5C8CF8), orig_template, bytes(template),
-                'brBot PlayerInfo template level/rank/emotes/shows'))
+                'brBot PlayerInfo template level/rank'))
+    out.append((off(0x4EBF74), bytes.fromhex('e3c340f9'),
+                struct.pack('<I', b_insn(0x4EBF74, LABELS['spawn_fill'])),
+                'spawnBRBots emotes/shows runtime fill hook'))
     # equipBRBotWeapon: tbz w1,#0 -> tbnz w1,#0 (same offset)
     out.append((off(0x4EDF54), bytes.fromhex('41fe0736'),
                 bytes.fromhex('41fe0737'), 'equipBRBotWeapon skin pick'))
