@@ -84,8 +84,8 @@ echo "== aapt2 link (manifest + resources + assets) =="
     "$BUILD/res.zip" \
     --min-sdk-version 26 \
     --target-sdk-version 34 \
-    --version-code 6 \
-    --version-name 2.5.0
+    --version-code 7 \
+    --version-name 2.6.0
 
 echo "== masukkan classes.dex =="
 python3 - "$BUILD/patcher-unsigned.apk" "$BUILD/dex/classes.dex" <<'PY'

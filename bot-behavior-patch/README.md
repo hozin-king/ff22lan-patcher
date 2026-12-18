@@ -183,3 +183,7 @@ idempotent secara internal sebelum menulis output.
   waiting room, bot lebih sering naik mobil, campuran gaya terasa,
   target dekat jelas diprioritaskan, jump shot terlihat wajar dan bot
   tidak membeku/melayang sesudahnya.
+
+v2.6.0: frame emote 0x80 (payload sp+0x48, m sp+0x58) dan jump
+wrapper slot +0x50/frame 0xf0 (stpd/ldpd 0xa0/0xb0). Cave lama
+dikenali terpisah (build_cave(legacy=True)) dan ditingkatkan.

@@ -109,3 +109,5 @@ Batas jujur:
 
 Pemakaian: `patch_plane_drop_follow.py <input.so> <output.so>`
 (input tidak diubah), `--emit-java` mencetak entri BytePatch.
+
+v2.6.0: leader_eject frame 0xf0, lokal +0x48 (morestack aman).

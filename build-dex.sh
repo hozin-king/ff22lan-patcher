@@ -9,6 +9,9 @@ export PATH="$JAVA_HOME/bin:$PATH"
 python3 -c "import zipfile;z=zipfile.ZipFile('mini2.apk','w');z.write('/home/hatch/workspace/ff22lan-analysis/extract/AndroidManifest.xml','AndroidManifest.xml');z.write('dex-out/classes.dex','classes.dex');z.close()"
 ~/workspace/tools/jdk17/bin/java -jar tools/apktool.jar d -f -r mini2.apk -o dex-smali >/dev/null
 cp dex-smali/smali/com/smokeydev/ff22lan/*.smali mini-out/smali/com/smokeydev/ff22lan/
+# ProxyServer hanya ada sebagai smali (kelas asli classes3); versi terpatch
+# (catch di dalam loop relay UDP guest) adalah sumber kebenaran di dex-patch/.
+cp dex-patch/ProxyServer.smali mini-out/smali/com/smokeydev/ff22lan/ProxyServer.smali
 ~/workspace/tools/jdk17/bin/java -jar tools/apktool.jar b mini-out -o patched-mini.apk >/dev/null 2>&1
 unzip -p patched-mini.apk classes.dex > classes3-patched.dex
 ls -lh classes3-patched.dex

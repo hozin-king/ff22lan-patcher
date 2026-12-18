@@ -130,14 +130,19 @@ public final class PatchOverlayTest {
                 read(server, "src/a.js").equals("ORIGINAL-A"));
     }
 
-    /** Real 47-file overlay onto a synthetic original server tree. */
+    /** Real overlay (count from manifest) onto a synthetic server tree. */
     private static void testRealOverlay(File assetsDir) throws Exception {
         File server = freshServer();
         // Dummy originals for every dst + one untouched original.
         String index = new String(Files.readAllBytes(
                 new File(assetsDir, "index.txt").toPath()), StandardCharsets.UTF_8);
         int n = 0;
+        int manifestCount = -1;
         for (String line : index.split("\n")) {
+            if (line.startsWith("# ff22patch-manifest v2 count=")) {
+                manifestCount = Integer.parseInt(
+                        line.substring(line.indexOf('=') + 1).trim());
+            }
             if (line.isEmpty() || line.startsWith("#")) continue;
             String dst = line.substring(line.indexOf('=') + 1).split("\\|")[0];
             write(server, dst, "ORIGINAL " + dst);
@@ -147,7 +152,7 @@ public final class PatchOverlayTest {
         Context c = new Context();
         c.getAssets().dir = assetsDir.getParentFile(); // open("ff22patch/...") resolves under it
         PatchOverlay.apply(c, server);
-        check("real overlay count 47", n == 47);
+        check("real overlay count == manifest count", n == manifestCount);
         boolean allMatch = true;
         for (String line : index.split("\n")) {
             if (line.isEmpty() || line.startsWith("#")) continue;
@@ -156,7 +161,7 @@ public final class PatchOverlayTest {
             if (!f.isFile() || f.length() != Long.parseLong(p[1])
                     || !shaBytes(Files.readAllBytes(f.toPath())).equals(p[2])) allMatch = false;
         }
-        check("real overlay all 47 size+sha256 verified on disk", allMatch);
+        check("real overlay all size+sha256 verified on disk", allMatch);
         check("real overlay untouched original preserved",
                 read(server, "src/untouched-original.js").equals("KEEP-ME"));
         check("real overlay no tmp left", !anyTmp(server));

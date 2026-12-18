@@ -52,7 +52,19 @@ async function handleGetLoginData(reqObj, ctx) {
   //   TCP_PUBLIC_HOST   -> notification channel (the TCP gateway)
   //   MATCH_PUBLIC_HOST -> realtime UDP match server (+ its ping probe)
   const tcpHost = d.tcp || publicHost || fallbackHost;
-  const matchHost = d.match || publicHost || fallbackHost;
+  // Embedded (ponsel host): alamat lokal socket yang benar-benar dicapai
+  // klien adalah host match yang pasti terjangkau. Ini mengalahkan pin
+  // 127.0.0.1 dari MATCH_PUBLIC_HOST/SERVER_PUBLIC_HOST di .env, yang
+  // untuk guest LAN menunjuk ke ponsel guest sendiri (salah). Host lokal
+  // yang masuk lewat 127.0.0.1 tetap mendapat 127.0.0.1 dari socket-nya.
+  const embeddedSocketHost = process.env.FF22_EMBEDDED === '1'
+    ? String((ctx.req && ctx.req.socket && ctx.req.socket.localAddress) || '')
+      .replace(/^::ffff:/, '')
+    : '';
+  const matchHost = (embeddedSocketHost
+      && embeddedSocketHost !== '0.0.0.0' && embeddedSocketHost !== '::')
+    ? embeddedSocketHost
+    : (d.match || publicHost || fallbackHost);
   const gameServerIp = `${matchHost}:${p.gameServerPort || '10100'}`;
   const nodePingAddress = process.env.FF22_EMBEDDED === '1' ? matchHost : gameServerIp;
   const chatAddr = `${publicHost || tcpHost}:${p.chatPort || '10200'}`;

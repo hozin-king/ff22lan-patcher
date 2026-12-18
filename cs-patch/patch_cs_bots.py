@@ -71,7 +71,7 @@ CAVE_SIZE = 0x2000
 TRAIN_CAVE_OFF = 0x580600
 TRAIN_CAVE_SIZE = 0x2000
 TRAIN_CAVE_SHA256 = (
-    'fa6fc98abe7a75088210dde6abbaf43fe7f4582e6724700af97e9f5b7456cd65')
+    'df0a3987e5511c215a66f46c77a3d93278a06db8f537377dc9cb838e263c4cc0')
 ZERO_SHA256 = (
     '9f1dcbc35c350d6027f98be0f5c8b43b42ca52b7604459c0c42be3aa88913d47')
 PHDR3_OFF = 0xe8
@@ -1647,12 +1647,13 @@ def build_cave(has_training):
     # geser 3 m ke belakang fence agar tidak di dalam collider pagar
     # (klien mendorong pemain ke atas). Y fence dipertahankan.
     a.label('spawn_for_back')
-    a.frame(0x20)
+    # frame 0x70: morestack arg-area spawnFor tidak menimpa frame/x29/x30
+    a.frame(0x70)
     a.bl(F['spawnFor'])
     a.ldrdlit(6, 'const_back')
     a.fmul(7, 3, 6); a.fsub(0, 0, 7)
     a.fmul(7, 5, 6); a.fsub(2, 2, 7)
-    a.unframe(0x20)
+    a.unframe(0x70)
     a.ret()
 
     # ---------- konstanta double ----------

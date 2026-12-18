@@ -259,7 +259,7 @@ class Asm:
         return bytes(out)
 
 
-def build_cave():
+def build_cave(legacy=False):
     """Cave emote waiting room + wrapper jump shot.
 
     Emote: masuk via b dari 0x4f5dd4 (cabang waitingEmoteAt, peluang 1/3
@@ -267,8 +267,9 @@ def build_cave():
     m=[sp,#0x568]. Payload cmd 369 sama persis handleEmote manusia:
     [ent u32][emoteID u32][EffIdx u8=0][IsLooping u8=0], kirim ke semua
     session manusia via sendVarAll(m, 369, payload, 10, 10, 1).
-    Fake-fire asli dilewati (lompat ke 0x4f5e28). Bagian emote byte-
-    identik versi lama agar cave lama bisa ditingkatkan.
+    Fake-fire asli dilewati (lompat ke 0x4f5e28). Frame emote/jump
+    diperbesar (morestack arg-area aman, v2.6.0); cave lama dikenali
+    terpisah lewat build_cave(legacy=True) agar bisa ditingkatkan.
 
     Jump: wrapper menggantikan 4 situs bl stepBRBotLocomotion
     (x0=m, x1=bot, d0/d1=arah XZ, d2=speed, w2=moveFlag, w3, d3=dt,
@@ -280,14 +281,18 @@ def build_cave():
     a = Asm(CAVE_VA)
     SP = 31
 
-    # ---------- emote (identik versi lama) ----------
+    # ---------- emote ----------
+    # frame 0x80, payload sp+0x48, m sp+0x58 (legacy: 0x40/0x10/0x20)
+    EMOTE_FRAME = 0x40 if legacy else 0x80
+    PAYLOAD = 0x10 if legacy else 0x48
+    M_SLOT = 0x20 if legacy else 0x58
     a.label('emote')
     a.ldrx(8, SP, 0x490)          # bot
     a.ldrx(9, SP, 0x568)          # m
-    a.frame(0x40)
-    a.strx(9, SP, 0x20)           # simpan m
+    a.frame(EMOTE_FRAME)
+    a.strx(9, SP, M_SLOT)         # simpan m
     a.ldrw(10, 8, 0)              # ent
-    a.strw(10, SP, 0x10)          # payload[0:4]
+    a.strw(10, SP, PAYLOAD)       # payload[0:4]
     a.ldrx(10, 8, 0x10)           # idx
     a.movx(11, len(EMOTE_IDS))
     a.emit(0x9AC00C00 | (11 << 16) | (10 << 5) | 12)   # udiv x12,x10,x11
@@ -296,16 +301,16 @@ def build_cave():
     # add x12,x12,#(emote_ids & 0xfff) — offset tetap layout lama
     a.fix('addlabel', 'emote_ids', 12)
     a.emit(0xB8604000 | (10 << 16) | (12 << 5) | 10)   # ldr w10,[x12,x10,lsl #2]
-    a.strw(10, SP, 0x14)          # payload[4:8] emoteID
-    a.strh(31, SP, 0x18)          # payload[8:10] EffIdx=0 IsLooping=0
-    a.ldrx(0, SP, 0x20)           # m
+    a.strw(10, SP, PAYLOAD + 4)   # payload[4:8] emoteID
+    a.strh(31, SP, PAYLOAD + 8)   # payload[8:10] EffIdx=0 IsLooping=0
+    a.ldrx(0, SP, M_SLOT)         # m
     a.movw(1, 369)                # CmdEmote
-    a.addi(2, SP, 0x10)           # payload
+    a.addi(2, SP, PAYLOAD)        # payload
     a.movx(3, 10)
     a.movx(4, 10)
     a.movx(5, 1)
     a.bl(SEND_VAR_ALL)
-    a.unframe(0x40)
+    a.unframe(EMOTE_FRAME)
     a.b(EMOTE_RETURN_VA)
     a.label('emote_ids')
     a.words.append(('data', b''.join(struct.pack('<I', e) for e in EMOTE_IDS)))
@@ -314,11 +319,16 @@ def build_cave():
     a.emit(0x00000000)              # padding nol (tak pernah dieksekusi)
 
     # ---------- jump shot wrapper ----------
-    # Slot frame 0xa0: 0x00 bot, 0x08 m, 0x10 x2, 0x18 x3, 0x20 x4,
-    # 0x28 dtMs, 0x30 elapsed, 0x38 dur, 0x40 cooldown, 0x48 baseYq,
-    # 0x50 d0, 0x58 d1, 0x60 d2, 0x68 d3, 0x70 p, 0x90 x29/x30.
-    BOT, M, A2, A3, A4 = 0x00, 0x08, 0x10, 0x18, 0x20
-    DTMS, ELAP, DUR, COOL, BASEQ, P = 0x28, 0x30, 0x38, 0x40, 0x48, 0x70
+    # Slot frame 0xf0 (legacy 0xa0): semua slot +0x50 dari legacy --
+    # 0x50 bot, 0x58 m, 0x60 x2, 0x68 x3, 0x70 x4, 0x78 dtMs,
+    # 0x80 elapsed, 0x88 dur, 0x90 cooldown, 0x98 baseYq,
+    # stpd/ldpd d0/d1 0xa0, d2/d3 0xb0, 0xc0 p, 0xe0 x29/x30.
+    SLOT = 0x00 if legacy else 0x50
+    JUMP_FRAME = 0xA0 if legacy else 0xF0
+    BOT, M, A2, A3, A4 = SLOT + 0x00, SLOT + 0x08, SLOT + 0x10, SLOT + 0x18, SLOT + 0x20
+    DTMS, ELAP, DUR, COOL, BASEQ, P = (SLOT + 0x28, SLOT + 0x30, SLOT + 0x38,
+                                       SLOT + 0x40, SLOT + 0x48, SLOT + 0x70)
+    D01, D23 = SLOT + 0x50, SLOT + 0x60
 
     def store_state():
         # x16 = magic<<48 | cool<<36 | dur<<26 | elap<<16 | (baseYq & 0xffff)
@@ -384,14 +394,14 @@ def build_cave():
         a.strd(7, 16, 0x150)
 
     a.label('jump_wrap')
-    a.frame(0xA0)
+    a.frame(JUMP_FRAME)
     a.strx(1, SP, BOT)
     a.strx(0, SP, M)
     a.strx(2, SP, A2)
     a.strx(3, SP, A3)
     a.strx(4, SP, A4)
-    a.stpd(0, 1, SP, 0x50)
-    a.stpd(2, 3, SP, 0x60)
+    a.stpd(0, 1, SP, D01)
+    a.stpd(2, 3, SP, D23)
     a.ldrdlit(4, 'const_1000')
     a.fmul(4, 3, 4)
     a.fcvtzs(16, 4)                                      # dtMs
@@ -476,8 +486,8 @@ def build_cave():
     a.ldrx(2, SP, A2)
     a.ldrx(3, SP, A3)
     a.ldrx(4, SP, A4)
-    a.ldpd(0, 1, SP, 0x50)
-    a.ldpd(2, 3, SP, 0x60)
+    a.ldpd(0, 1, SP, D01)
+    a.ldpd(2, 3, SP, D23)
     a.bl(LOCOMOTION)
     # --- sesudah locomotion ---
     a.ldrx(17, SP, BOT)
@@ -566,7 +576,7 @@ def build_cave():
     a.strx(16, SP, COOL)
     a.label('jw_ret')
     store_state()
-    a.unframe(0xA0)
+    a.unframe(JUMP_FRAME)
     a.emit(0xD65F03C0)                                   # ret
 
     # ---------- konstanta double ----------
@@ -616,10 +626,16 @@ def patch(data):
     elif not any(region):
         pass  # cave kosong: binary asli/training/CS
     else:
-        # cave lama: hanya emote+ID di awal, sisanya nol -> tingkatkan.
-        # Panjang cave lama = offset jump_wrap (emote+ID persis di depannya).
-        old_len = labels['jump_wrap'] - CAVE_VA
-        if region[:old_len] != cave[:old_len] or any(region[old_len:]):
+        # Cave lama dikenali TERPISAH (frame emote/jump lama): hasil
+        # penuh versi lama, atau emote+ID saja di awal sisanya nol.
+        # Keduanya ditingkatkan ke cave baru; selain itu ditolak.
+        legacy_cave, legacy_labels = build_cave(legacy=True)
+        old_len = legacy_labels['jump_wrap'] - CAVE_VA
+        legacy_full = (region[:len(legacy_cave)] == legacy_cave
+                       and not any(region[len(legacy_cave):]))
+        legacy_emote = (region[:old_len] == legacy_cave[:old_len]
+                        and not any(region[old_len:]))
+        if not (legacy_full or legacy_emote):
             raise SystemExit('cave perilaku tidak cocok (terpatch sebagian?)')
 
     sites = list(WORD_PATCHES)

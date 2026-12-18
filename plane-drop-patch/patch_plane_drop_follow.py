@@ -274,16 +274,16 @@ def build_cave():
 
     # ---- 2. manusia setim mengikuti pemegang kendali ----
     labels["leader_eject"] = a.pc
-    a.sub_imm(SP, SP, 0xA0)
-    a.stp(29, 30, SP, 0x90)
-    a.add_imm(29, SP, 0x90)
-    a.stp(0, 1, SP, 0x00)            # Match, ejector
-    a.stp(2, 3, SP, 0x10)            # time.Time wall/ext
-    a.stp(4, 5, SP, 0x20)            # time loc, reason ptr
-    a.strx(6, SP, 0x30)              # reason len
+    a.sub_imm(SP, SP, 0xF0)  # frame morestack-aman, lokal +0x48
+    a.stp(29, 30, SP, 0xE0)
+    a.add_imm(29, SP, 0xE0)
+    a.stp(0, 1, SP, 0x48)            # Match, ejector
+    a.stp(2, 3, SP, 0x58)            # time.Time wall/ext
+    a.stp(4, 5, SP, 0x68)            # time loc, reason ptr
+    a.strx(6, SP, 0x78)              # reason len
     a.bl(EJECT_PLAYER)
-    a.ldrx(0, SP, 0x00)
-    a.ldrx(1, SP, 0x08)
+    a.ldrx(0, SP, 0x48)
+    a.ldrx(1, SP, 0x50)
     a.ldrb(9, 0, 0x423)              # groupMode
     a.cbz(9, "lead_done")
     a.ldrb(10, 1, 0x191)             # team ejector
@@ -319,25 +319,25 @@ def build_cave():
     a.cmp_imm(15, 3, is64=False)
     a.bcond(NE, "lead_next")
     # eject manusia setim ini dengan argumen waktu/alasan yang sama
-    a.strx(10, SP, 0x38)
-    a.stp(11, 12, SP, 0x40)
-    a.stp(13, 14, SP, 0x50)
-    a.ldrx(0, SP, 0x00)
+    a.strx(10, SP, 0x80)
+    a.stp(11, 12, SP, 0x88)
+    a.stp(13, 14, SP, 0x98)
+    a.ldrx(0, SP, 0x48)
     a.mov_reg(1, 14)
-    a.ldp(2, 3, SP, 0x10)
-    a.ldp(4, 5, SP, 0x20)
-    a.ldrx(6, SP, 0x30)
+    a.ldp(2, 3, SP, 0x58)
+    a.ldp(4, 5, SP, 0x68)
+    a.ldrx(6, SP, 0x78)
     a.bl(EJECT_PLAYER)
-    a.ldrx(10, SP, 0x38)
-    a.ldp(11, 12, SP, 0x40)
-    a.ldp(13, 14, SP, 0x50)
-    a.ldrx(1, SP, 0x08)
+    a.ldrx(10, SP, 0x80)
+    a.ldp(11, 12, SP, 0x88)
+    a.ldp(13, 14, SP, 0x98)
+    a.ldrx(1, SP, 0x50)
     a.label("lead_next")
     a.add_imm(13, 13, 1)
     a.b("lead_loop")
     a.label("lead_done")
-    a.ldp(29, 30, SP, 0x90)
-    a.add_imm(SP, SP, 0xA0)
+    a.ldp(29, 30, SP, 0xE0)
+    a.add_imm(SP, SP, 0xF0)
     a.ret()
 
     data = a.finish()

@@ -262,10 +262,10 @@ def build_cave():
     a.ldrdlit(19, 'const_ground_y')       # best y
     a.adrp(16, RESPAWN_POINTS)
     a.addi(16, 16, RESPAWN_POINTS & 0xFFF)
-    a.ldp(17, 18, 16, 0)                  # ptr, len
+    a.ldp(17, 22, 16, 0)                  # ptr, len
     a.movx(19, 0)                         # i
     a.label('nearest_loop')
-    a.emit(0xEB12027F)                    # cmp x19,x18
+    a.emit(0xEB16027F)                    # cmp x19,x22
     a.bcond(0xA, 'nearest_done')          # b.ge
     a.addshift(20, 17, 19, 3)
     a.addshift(20, 20, 19, 4)             # &titik[i]
@@ -418,8 +418,8 @@ def build_cave():
         a.bl(F['randIntn'])
         a.adrp(16, RESPAWN_POINTS)
         a.addi(16, 16, RESPAWN_POINTS & 0xFFF)
-        a.ldp(17, 18, 16, 0)              # ptr, len
-        a.emit(0xEB12001F)                # cmp x0,x18
+        a.ldp(17, 22, 16, 0)              # ptr, len
+        a.emit(0xEB16001F)                # cmp x0,x22
         a.bcond(0x2, 'roam_fallback_' + tag)     # b.hs
         a.addshift(17, 17, 0, 3)
         a.addshift(17, 17, 0, 4)          # ptr + idx*24
@@ -457,40 +457,40 @@ def build_cave():
     # Dipakai inline di spawn_wrap/respawn dengan idx di x0.
 
     # --- spawn_wrap: bl spawnBRBots diganti bl ke sini ---
-    # frame 0x60: [sp,0x40]=m [sp,0x38]=i [sp,0x30]=bot
+    # frame 0x80 (morestack arg-area aman): [sp,0x58]=m [sp,0x50]=i [sp,0x48]=bot
     a.label('spawn_wrap')
-    a.frame(0x60)
-    a.strx(0, SP, 0x40)   # m
+    a.frame(0x80)
+    a.strx(0, SP, 0x58)   # m
     a.bl(F['spawnBRBots'])
-    a.ldrx(0, SP, 0x40)
+    a.ldrx(0, SP, 0x58)
     a.ldrb(16, 0, 0x410)
     a.tbz(16, 0, 'spawn_done')
-    a.strx(31, SP, 0x38)
+    a.strx(31, SP, 0x50)
     a.label('spawn_loop')
-    a.ldrx(0, SP, 0x40)
-    a.ldrx(1, SP, 0x38)
+    a.ldrx(0, SP, 0x58)
+    a.ldrx(1, SP, 0x50)
     a.ldrx(2, 0, 0x580)                   # brBots len
     a.emit(0xEB02003F)                    # cmp x1,x2
     a.bcond(0xA, 'spawn_done')            # b.ge
     a.ldrx(2, 0, 0x578)                   # brBots ptr
     a.addshift(2, 2, 1, 3)
     a.ldrx(2, 2, 0)
-    a.strx(2, SP, 0x30)                   # bot
+    a.strx(2, SP, 0x48)                   # bot
     # posisi = titik[i*2+3]; i<20 sehingga maks 41, tersebar 42 titik
     a.movx(16, 2)
     a.mulx(0, 1, 16)
     a.addi(0, 0, 3)
     a.adrp(16, RESPAWN_POINTS)
     a.addi(16, 16, RESPAWN_POINTS & 0xFFF)
-    a.ldp(17, 18, 16, 0)
-    a.emit(0xEB12001F)                    # cmp x0,x18
+    a.ldp(17, 22, 16, 0)
+    a.emit(0xEB16001F)                    # cmp x0,x22
     a.bcond(0x2, 'spawn_next')            # b.hs: lewati pemindahan
     a.addshift(17, 17, 0, 3)
     a.addshift(17, 17, 0, 4)
     a.ldrd(0, 17, 0)
     a.ldrd(1, 17, 8)
     a.ldrd(2, 17, 16)
-    a.ldrx(3, SP, 0x30)
+    a.ldrx(3, SP, 0x48)
     a.strd(0, 3, 0x130)                   # bot.pos
     a.strd(1, 3, 0x138)
     a.strd(2, 3, 0x140)
@@ -502,14 +502,14 @@ def build_cave():
     a.ldrdlit(4, 'const_face_y')
     a.ldrdlit(5, 'const_face_z')
     a.bl(F['faceToward'])
-    a.ldrx(3, SP, 0x30)
+    a.ldrx(3, SP, 0x48)
     for off in (0x160, 0x190, 0x110):     # face, aimDir, pl.SpawnFace
         a.strd(0, 3, off)
         a.strd(1, 3, off + 8)
         a.strd(2, 3, off + 16)
     a.label('spawn_next')
-    a.ldrx(3, SP, 0x30)
-    a.ldrx(1, SP, 0x38)
+    a.ldrx(3, SP, 0x48)
+    a.ldrx(1, SP, 0x50)
     a.addiw(16, 1, 20)                    # team unik 20+i (musuh manusia)
     a.strb(16, 3, 0x5)                    # bot.team
     a.strb(16, 3, 0xbc)                   # pl.TeamIdx
@@ -521,42 +521,43 @@ def build_cave():
     a.movx(16, 3)
     a.strx(16, 3, 0x2a0)                  # glooLeft=3
     # equip primary dataID 2, close dataID 3 (katalog senjata training)
-    a.ldrx(0, SP, 0x40)
+    a.ldrx(0, SP, 0x58)
     a.movr(1, 3)
     a.movw(2, 2)
     a.movrw(3, 31)
     a.bl(F['equipBRBotWeapon'])
-    a.ldrx(0, SP, 0x40)
-    a.ldrx(1, SP, 0x30)
+    a.ldrx(0, SP, 0x58)
+    a.ldrx(1, SP, 0x48)
     a.movw(2, 3)
     a.movw(3, 1)
     a.bl(F['equipBRBotWeapon'])
-    a.ldrx(3, SP, 0x30)
+    a.ldrx(3, SP, 0x48)
     a.ldrw(16, 3, 0x274)                  # primaryData
     a.strw(16, 3, 0x28c)                  # heldWeapon
     a.ldrw(16, 3, 0x278)                  # primaryUID
     a.strw(16, 3, 0x290)                  # heldUID
     a.ldrw(16, 3, 0x27c)                  # primarySkin
     a.strw(16, 3, 0x294)                  # heldSkin
-    a.ldrx(1, SP, 0x38)
+    a.ldrx(1, SP, 0x50)
     a.addi(1, 1, 1)
-    a.strx(1, SP, 0x38)
+    a.strx(1, SP, 0x50)
     a.b('spawn_loop')
     a.label('spawn_done')
-    a.unframe(0x60)
+    a.unframe(0x80)
     a.ret()
 
     # --- respawn bot: cbz x7 di stepTraining diarahkan ke sini ---
     # masuk: x3=m, w2=ent, frame stepTraining aktif.
-    # frame 0x70: [sp,0x50]=m [sp,0x48]=bot [sp,0x40]=cap
-    #             [sp,0x38]=len [sp,0x30]=ptr [sp,0x2c]=ent
+    # frame 0x90 (morestack arg-area aman, lokal +0x20):
+    #             [sp,0x70]=m [sp,0x68]=bot [sp,0x60]=cap
+    #             [sp,0x58]=len [sp,0x50]=ptr [sp,0x4c]=ent
     a.label('respawn_bot')
-    a.frame(0x70)
-    a.strx(3, SP, 0x50)
-    a.strw(2, SP, 0x2c)
+    a.frame(0x90)
+    a.strx(3, SP, 0x70)
+    a.strw(2, SP, 0x4c)
     a.movx(4, 0)
     a.label('respawn_find')
-    a.ldrx(0, SP, 0x50)
+    a.ldrx(0, SP, 0x70)
     a.ldrx(1, 0, 0x580)
     a.emit(0xEB01009F)                    # cmp x4,x1
     a.bcond(0xA, 'respawn_out')           # b.ge: bukan bot
@@ -564,29 +565,29 @@ def build_cave():
     a.addshift(1, 1, 4, 3)
     a.ldrx(1, 1, 0)
     a.ldrw(2, 1, 0)                       # bot.ent
-    a.ldrw(3, SP, 0x2c)
+    a.ldrw(3, SP, 0x4c)
     a.cmprw(2, 3)
     a.bcond(0x0, 'respawn_found')         # b.eq
     a.addi(4, 4, 1)
     a.b('respawn_find')
     a.label('respawn_found')
-    a.strx(1, SP, 0x48)   # bot
+    a.strx(1, SP, 0x68)   # bot
     # life[ent]=0
     a.adrp(0, TYPE_LIFE)
     a.addi(0, 0, TYPE_LIFE & 0xFFF)
-    a.ldrx(3, SP, 0x50)
+    a.ldrx(3, SP, 0x70)
     a.ldrx(1, 3, 0x3d0)
-    a.ldrw(2, SP, 0x2c)
+    a.ldrw(2, SP, 0x4c)
     a.bl(F['mapassign_fast32'])
     a.strb(31, 0, 0)
     # hp[ent]=maxHP
     a.adrp(0, TYPE_HP)
     a.addi(0, 0, TYPE_HP & 0xFFF)
-    a.ldrx(3, SP, 0x50)
+    a.ldrx(3, SP, 0x70)
     a.ldrx(1, 3, 0x298)
-    a.ldrw(2, SP, 0x2c)
+    a.ldrw(2, SP, 0x4c)
     a.bl(F['mapassign_fast32'])
-    a.ldrx(3, SP, 0x50)
+    a.ldrx(3, SP, 0x70)
     a.ldrh(16, 3, 0xc8)
     a.strh(16, 0, 0)
     # posisi titik respawn acak
@@ -594,15 +595,15 @@ def build_cave():
     a.bl(F['randIntn'])
     a.adrp(16, RESPAWN_POINTS)
     a.addi(16, 16, RESPAWN_POINTS & 0xFFF)
-    a.ldp(17, 18, 16, 0)
-    a.emit(0xEB12001F)                    # cmp x0,x18
+    a.ldp(17, 22, 16, 0)
+    a.emit(0xEB16001F)                    # cmp x0,x22
     a.bcond(0x2, 'respawn_reset')         # b.hs
     a.addshift(17, 17, 0, 3)
     a.addshift(17, 17, 0, 4)
     a.ldrd(0, 17, 0)
     a.ldrd(1, 17, 8)
     a.ldrd(2, 17, 16)
-    a.ldrx(3, SP, 0x48)   # bot
+    a.ldrx(3, SP, 0x68)   # bot
     a.strd(0, 3, 0x130)
     a.strd(1, 3, 0x138)
     a.strd(2, 3, 0x140)
@@ -613,13 +614,13 @@ def build_cave():
     a.ldrdlit(4, 'const_face_y')
     a.ldrdlit(5, 'const_face_z')
     a.bl(F['faceToward'])
-    a.ldrx(3, SP, 0x48)   # bot
+    a.ldrx(3, SP, 0x68)   # bot
     for off in (0x160, 0x190, 0x110):
         a.strd(0, 3, off)
         a.strd(1, 3, off + 8)
         a.strd(2, 3, off + 16)
     a.label('respawn_reset')
-    a.ldrx(3, SP, 0x48)   # bot
+    a.ldrx(3, SP, 0x68)   # bot
     a.strb(31, 3, 0x1a8)                  # physx
     a.strb(31, 3, 0x1ab)                  # moving
     for off in (0x148, 0x150, 0x158,      # vel
@@ -629,7 +630,7 @@ def build_cave():
     a.strb(31, 3, 0x4e8)                  # firing
     a.movw(16, 30)
     a.strx(16, 3, 0x490)                  # mag
-    a.ldrx(0, SP, 0x50)
+    a.ldrx(0, SP, 0x70)
     a.ldrh(16, 0, 0xc8)
     a.strh(16, 3, 0x470)                  # lastHP
     a.strx(31, 3, 0x2e0)                  # state
@@ -641,38 +642,38 @@ def build_cave():
     a.ldrd(2, 3, 0x170)
     a.bl(F['yawByte'])
     a.movrw(1, 0)
-    a.ldrw(0, SP, 0x2c)
-    a.ldrx(3, SP, 0x48)   # bot
+    a.ldrw(0, SP, 0x4c)
+    a.ldrx(3, SP, 0x68)   # bot
     # w0=ent dimuat sesudah pos (d0 tidak menimpa w0)
     a.ldrd(0, 3, 0x130)
     a.ldrd(1, 3, 0x138)
     a.ldrd(2, 3, 0x140)
-    a.ldrw(0, SP, 0x2c)
+    a.ldrw(0, SP, 0x4c)
     a.bl(F['notifyRevive'])
-    a.strx(0, SP, 0x30)
-    a.strx(1, SP, 0x38)
-    a.strx(2, SP, 0x40)
-    a.ldrx(0, SP, 0x50)
+    a.strx(0, SP, 0x50)
+    a.strx(1, SP, 0x58)
+    a.strx(2, SP, 0x60)
+    a.ldrx(0, SP, 0x70)
     a.movw(1, 0x184)
-    a.ldrx(2, SP, 0x30)
-    a.ldrx(3, SP, 0x38)
-    a.ldrx(4, SP, 0x40)
+    a.ldrx(2, SP, 0x50)
+    a.ldrx(3, SP, 0x58)
+    a.ldrx(4, SP, 0x60)
     a.movx(5, 1)
     a.bl(F['sendVarAll'])
     # PRI cmd 0x384 + training GRI cmd 0x385
     for payload, cmd in ((F['priPayload'], 0x384),
                          (F['trainingGRIPayload'], 0x385)):
-        a.ldrx(0, SP, 0x50)
+        a.ldrx(0, SP, 0x70)
         a.bl(payload)
         a.movr(4, 2)
         a.movr(3, 1)
         a.movr(2, 0)
-        a.ldrx(0, SP, 0x50)
+        a.ldrx(0, SP, 0x70)
         a.movw(1, cmd)
         a.movx(5, 1)
         a.bl(F['sendVarAll'])
     a.label('respawn_out')
-    a.unframe(0x70)
+    a.unframe(0x90)
     a.b(0x52d414)
 
     # --- konstanta double (selaras 8) ---

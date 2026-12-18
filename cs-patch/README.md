@@ -175,6 +175,9 @@ idempoten (output sama dengan input).
   (fcmp/fcsel clamp, fdiv) dan cabang intercept diaudit khusus.
 - SHA-256 hasil final:
   - `libmatchserver-cs.so`:
-    `3f82b5d48803aa16a3d2e1b4586c6d7739bf5db1406b903c63a41f2574229db4`
+    `d816d5acbe1c17e0b02f2a1677cb183f51a183a4e915c9ad4c375cf145624fd6`
   - `libmatchserver-training-cs.so`:
-    `e440d1699b26e8a293c2d7ffd603289c4f7e1c2ed6df83b069fe021c94c95b9d`
+    `5c9a313f4bb09fded07b00103cac7bb440db1d062807b0a2d258e499b44b789c`
+
+v2.6.0: spawn_for_back frame 0x70 (morestack aman); hash cave
+training di patch_cs_bots.py diregenerasi mengikuti patch training baru.

@@ -141,3 +141,7 @@ walk menolak langkah menembus dan mengembalikan Y lantai tujuan.
 Batas jujur: ini aproksimasi jaringan titik, bukan collider asli
 map Training (server tidak punya data collider Training); cover
 kecil di dekat titik aman masih bisa tertembus. Belum uji perangkat.
+
+v2.6.0: frame spawn_wrap 0x80 (bot 0x48/i 0x50/m 0x58), respawn_bot
+0x90 (lokal +0x20), dan len slice di x22 (bukan x18) — morestack
+arg-area aman, ukuran cave/instruksi sama.
