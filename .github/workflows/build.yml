@@ -36,9 +36,9 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.2.${{ github.run_number }}
-          name: Universal Patcher v2.2.${{ github.run_number }}
+          tag_name: v2.5.${{ github.run_number }}
+          name: Universal Patcher v2.5.${{ github.run_number }}
           files: ff22lan-patcher.apk
           body: |
-            Universal Patcher v2.2 — FF22 LAN patcher modular (CS, Evo, Redeem, Ranked, Training, Bot, Server).
+            Universal Patcher v2.5 — FF22 LAN patcher modular (CS, Evo, Redeem, Ranked, Training, Bot, Server).
             Logo FF22 Patcher, modul CS/Evo/Redeem diperbaiki, output menimpa ff22lan-patched.apk lama.
