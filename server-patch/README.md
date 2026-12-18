@@ -851,3 +851,29 @@ Terukur di VM (rakitan full server-v3 + overlay, `FF22_DUMMY=1`, median
   (rakitan server asli + overlay), plus `skill-loadout`,
   `dummy-social`, `dummy-lobby-tabs`, `bot-skin`, `proto-descriptor`.
 
+
+
+## v2.21.0 — popup jaringan sibuk log perangkat 20:17 WIB
+
+- Log membuktikan bukan jaringan lambat: 75/75 HTTP 200, median
+  endpoint 8,38 ms, TCP/chat sehat, dummy-chat masih mengirim sesaat
+  sebelum screenshot popup. Yang berubah di v2.20 dan langsung
+  mendahului popup adalah payload semantik baru.
+- `LoginGetBroadcast`/`GetScrollMarquee`: marquee random + nama blink
+  tetap, tetapi hanya bahasa yang diminta klien (`ind` di perangkat),
+  urutan unik berurutan, dan `broadcast_res` kembali bentuk stok satu
+  pesan. v2.20 mengirim 21 marquee (7 isi x ind/id/en, urutan berulang)
+  + 6 broadcast message.
+- Pet: placeholder skill v2.20 (`selected_skill_id` = id pet
+  `1300000119`) dibuang dan dibersihkan dari state tersimpan; skin
+  `1310000121` tetap. Skill pet tidak dikarang lagi — tetap 0 sampai
+  klien memilih skill katalog asli via `SelectPetSkill`.
+- Avatar terblokir `102000008`: itemnya tidak lagi dikirim di
+  `GetBackpack` (unlock-all, persisted, maupun extra), dan klien basi
+  yang tetap meminta `UnlockProfile` menerima profil terpilih saat ini,
+  bukan `affected_profiles=[]`/`resBytes=0` yang diikuti tap profil
+  berulang + popup.
+- Bukti: `tests/v221-network-busy.test.js` ALL PASS di rakitan server
+  asli + overlay, plus `v220-regressions`, `skill-loadout`,
+  `dummy-lobby-tabs`, `dummy-social`, `mode`, `proto-descriptor`,
+  `bot-skin`. Penerimaan perangkat tetap penentu akhir.

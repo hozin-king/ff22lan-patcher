@@ -19,10 +19,13 @@
  * there was nothing selectable to persist.  normalizePetState now
  * defaults the SELECTED pet's skin (known pet->skin pairing below,
  * the same pairs dummy accounts already ship; structural first-skin-
- * in-block fallback for old-style pets) and selected skill (see
- * defaultPetSkillId) when unset, unless the player explicitly
- * deselected the skin (skin_deselected flag from SelectPetSkin).
- * A real client SelectPetSkin/SelectPetSkill always overwrites.
+ * in-block fallback for old-style pets) when unset, unless the player
+ * explicitly deselected the skin (skin_deselected flag from
+ * SelectPetSkin). Pet skill is never invented: v2.20 used the pet id
+ * itself as a placeholder skill id, which is not in the client's
+ * PetSkillInfoDesc catalogue; normalizePetState strips that exact
+ * placeholder from persisted state and leaves selected_skill_id=0
+ * until a real client SelectPetSkill supplies a catalogue id.
  */
 
 const {
@@ -421,17 +424,11 @@ function petIdForSkinId(skinId) {
 }
 
 /**
- * Default selected pet skill.  No pet-skill catalogue exists in the
- * server data (config/items.json has no pet-skill series and the
- * client never sent SelectPetSkill in the device log), so this is a
- * stable per-pet placeholder: the pet's own id, unique in the pet
- * skill namespace and overwritten the moment the client selects a
- * real skill.  It keeps pet_skill_id non-zero on every handoff path
- * instead of shipping a selected pet with no skill at all; device
- * verification must confirm the client accepts it (if it sends a
- * real SelectPetSkill afterwards, that id wins and persists).
+ * Legacy v2.20 placeholder marker only. It must never be emitted as a
+ * skill id again; cleanPetRecord uses it to recognise and strip the
+ * bogus persisted value (selected skill == the pet's own id).
  */
-function defaultPetSkillId(petId) {
+function legacyPetSkillPlaceholder(petId) {
   return num(petId);
 }
 
@@ -454,15 +451,15 @@ function cleanPetSkills(rawSkills, selectedSkillId) {
 
 function cleanPetRecord(raw, petId) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const selectedSkillId = num(src.selected_skill_id);
-  // A real client-selected skill replaces the placeholder default:
-  // drop the placeholder entry so skills list only real selections.
-  const placeholder = defaultPetSkillId(petId || src.id);
-  const rawSkills = selectedSkillId && selectedSkillId !== placeholder
-    ? (Array.isArray(src.skills) ? src.skills : [])
-      .filter((sk) => num(sk && (sk.skill_id != null ? sk.skill_id : sk.id))
-        !== placeholder)
-    : src.skills;
+  const placeholder = legacyPetSkillPlaceholder(petId || src.id);
+  const rawSelectedSkillId = num(src.selected_skill_id);
+  // Strip the v2.20 placeholder wherever it persisted. A real
+  // client-selected catalogue skill (anything else) is preserved.
+  const selectedSkillId = rawSelectedSkillId === placeholder
+    ? 0 : rawSelectedSkillId;
+  const rawSkills = (Array.isArray(src.skills) ? src.skills : [])
+    .filter((sk) => num(sk && (sk.skill_id != null ? sk.skill_id : sk.id))
+      !== placeholder);
   return {
     id: num(petId || src.id),
     name: typeof src.name === 'string' ? src.name : '',
@@ -513,10 +510,6 @@ function normalizePetState(account) {
     const record = pets[String(selectedPetId)];
     if (!record.skin_id && !record.skin_deselected) {
       record.skin_id = defaultPetSkinId(selectedPetId);
-    }
-    if (!record.selected_skill_id) {
-      record.selected_skill_id = defaultPetSkillId(selectedPetId);
-      record.skills = cleanPetSkills(record.skills, record.selected_skill_id);
     }
   }
 
@@ -667,7 +660,7 @@ module.exports = {
   accountFromLoadoutSnapshot,
   buildPetInfo,
   defaultPetSkinId,
-  defaultPetSkillId,
+  legacyPetSkillPlaceholder,
   petIdForSkinId,
   canonicalSkillId,
   ensureOwnedAvatarProfile,

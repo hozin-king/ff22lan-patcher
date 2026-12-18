@@ -29,37 +29,33 @@ async function handler(reqObj, ctx) {
   const text = `LAN LIVEOPS [${season.seasonName} · ${theme.name}] | Gold: ${goldName} | Diamond: ${diaName} | ${discountWin.label} LIVE! Check Events for Hard Diamond Trials!${weekendTxt}`;
   // Tanpa log per poll marquee: teksnya ada di res http.finish.
 
-  // The client filters marquee rows by language (and region): the old
-  // payload shipped the liveops line as en/BR and the dummy lines as
-  // id/<account region>, so an Indonesian client in another region saw
-  // neither set reliably. The device client asks lang_name='ind'
-  // (LoginGetBroadcast req, 18 Dec 2026) while other paths use 'id';
-  // emit every line in ind, id AND en, tagged with the caller's own
-  // region (ID default, never the stock en/ME pair), so whichever
-  // locale the client filters by is populated.
+  // Emit only the language the client requested. v2.20 emitted every
+  // line three times (ind/id/en, repeated order_in_this_language) and
+  // the device log's next UI event was the generic network-busy popup
+  // despite a fast HTTP 200. Keep the random/blink lines, but restore
+  // the stock one-language shape. Indonesian aliases are preserved:
+  // the device asks lang_name='ind', other paths may ask 'id'.
+  const requested = String((reqObj && (reqObj.lang_name || reqObj.language)) || 'ind')
+    .toLowerCase();
+  const language = ['ind', 'id', 'en'].includes(requested) ? requested : 'ind';
   const region = (ctx.account && ctx.account.region) || 'ID';
   const lines = [text];
   if (dummy.enabled() && ctx.account) {
     lines.push(...activity.marqueeLines(ctx.account));
   }
-  const scrollMarquees = [];
-  for (const language of ['ind', 'id', 'en']) {
-    lines.forEach((content, i) => {
-      scrollMarquees.push({
-        language,
-        order_in_this_language: i + 1,
-        content,
-        start_time: now - 60,
-        end_time: now + 86400 * 30,
-        region,
-        gos_pos: 0,
-        gos_url: '',
-        use_embedded_browser: false,
-        sub_go_pos: '',
-        country_code: region
-      });
-    });
-  }
+  const scrollMarquees = lines.map((content, i) => ({
+    language,
+    order_in_this_language: i + 1,
+    content,
+    start_time: now - 60,
+    end_time: now + 86400 * 30,
+    region,
+    gos_pos: 0,
+    gos_url: '',
+    use_embedded_browser: false,
+    sub_go_pos: '',
+    country_code: region
+  }));
   return { scrollMarquees };
 }
 

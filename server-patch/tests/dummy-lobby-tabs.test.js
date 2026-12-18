@@ -3,7 +3,7 @@
 /**
  * Test for DummyLobbyTabs (guild/teman/event tab stubs) + lobby fixes:
  * star/alias friend tab, 8 casual + workshop rooms, mail never future,
- * marquee id+en, event entrance/banner. Run AFTER applying the overlay:
+ * marquee requested-language only, event entrance/banner. Run AFTER applying the overlay:
  *
  *   FF22_DUMMY=1 node tests/dummy-lobby-tabs.test.js
  */
@@ -158,12 +158,13 @@ function roundTrip(typeName, obj) {
   assert.ok(mails.every((m) => m.receive_time <= Math.floor(Date.now() / 1000)),
     'no future-dated mail');
 
-  // Marquee: both locales, caller region, dummy lines included.
-  const marquee = await require('../src/handlers/GetScrollMarquee').handler({}, ctx);
-  const langs = new Set(marquee.scrollMarquees.map((m) => m.language));
-  assert.ok(langs.has('id') && langs.has('en'), 'marquee id+en');
+  // Marquee v2.21: requested language only, caller region, dummy lines.
+  const marquee = await require('../src/handlers/GetScrollMarquee')
+    .handler({ lang_name: 'ind' }, ctx);
+  assert.ok(marquee.scrollMarquees.every((m) => m.language === 'ind'),
+    'marquee requested ind only');
   assert.ok(marquee.scrollMarquees.every((m) => m.region === 'ID' && m.country_code === 'ID'));
-  assert.ok(marquee.scrollMarquees.length >= 6, 'liveops + dummy lines x2 locales');
+  assert.ok(marquee.scrollMarquees.length >= 3, 'liveops + dummy lines');
   roundTrip('CSScrollMarqueeRes', marquee);
 
   // Event desc: entrance banners + banner images filled.

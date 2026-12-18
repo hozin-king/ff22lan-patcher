@@ -104,20 +104,23 @@ public final class ServerPackage {
     /** Generasi cache sesudah delta-v6; delta kumulatif juga berlaku padanya. */
     public static final String ALT6_BASE_MANIFEST_SHA256 =
             "987e0f365cae8b91c3788fc328ba1fb1b4448c9e9c0940971a445e5a012af41f";
+    /** Generasi cache sesudah delta-v7; delta kumulatif juga berlaku padanya. */
+    public static final String ALT7_BASE_MANIFEST_SHA256 =
+            "991153f2b04b16b6584102f5e22d716addc4172cf8231730321e729d7b925f8a";
     /** Manifest hasil akhir yang harus dipakai patch. */
     public static final String TARGET_MANIFEST_SHA256 =
-            "991153f2b04b16b6584102f5e22d716addc4172cf8231730321e729d7b925f8a";
+            "eae4d1a969ad36e41053cb1b2a6e68b625b4b299448cba3d16a9e7345ce9d53d";
 
-    // --- Paket delta kecil (tag delta-v7, kumulatif dari basis server-v3) ---
-    // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v7
-    // --also-base <target delta-v1..v6> (58 berkas berubah, 13 baru;
+    // --- Paket delta kecil (tag delta-v8, kumulatif dari basis server-v3) ---
+    // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v8
+    // --also-base <target delta-v1..v7> (59 berkas berubah, 13 baru;
     // terbitkan SEBELUM patcher).
     public static final String DELTA_DOWNLOAD_URL =
             "https://github.com/hozin-king/ff22lan-patcher/releases/download/"
-                    + "delta-v7/ff22server-delta.zip";
-    public static final long DELTA_EXPECTED_SIZE = 394822L;
+                    + "delta-v8/ff22server-delta.zip";
+    public static final long DELTA_EXPECTED_SIZE = 396809L;
     public static final String DELTA_EXPECTED_SHA256 =
-            "4e32c1c486f9f325b68ed332dcb66465984a09a0d451364702ddacc173ea8d2e";
+            "e2b6d3ae4af79d3f91f53e3217a664ac757bd00ee4cd95f1624c51e805095bd9";
     /**
      * True hanya bila server generasi basis tidak kompatibel dengan
      * patcher ini (mis. protokol berubah): delta gagal = Patch berhenti
@@ -167,7 +170,7 @@ public final class ServerPackage {
         c.altBaseManifestSha256 = new String[] {
                 ALT_BASE_MANIFEST_SHA256, ALT2_BASE_MANIFEST_SHA256, ALT3_BASE_MANIFEST_SHA256,
                 ALT4_BASE_MANIFEST_SHA256, ALT5_BASE_MANIFEST_SHA256,
-                ALT6_BASE_MANIFEST_SHA256 };
+                ALT6_BASE_MANIFEST_SHA256, ALT7_BASE_MANIFEST_SHA256 };
         c.targetManifestSha256 = TARGET_MANIFEST_SHA256;
         c.deltaUrl = DELTA_DOWNLOAD_URL;
         c.deltaSize = DELTA_EXPECTED_SIZE;

@@ -28,6 +28,7 @@ const {
 // items.json (6,6 MB) di-require + diindeks saat bootstrap dan seluruh
 // objek barisnya tertahan di heap; isi respons tidak berubah.
 const itemsCatalog = require('./_items');
+const { BLOCKED_AVATARS } = require('../db/avatars');
 
 function handleGetBackpack(reqObj, ctx) {
     const account = requireAccount(ctx);
@@ -57,6 +58,11 @@ function handleGetBackpack(reqObj, ctx) {
         const baseIds = itemsCatalog.baseIds();
         for (let i = 0; i < baseIds.length; i++) {
             const id = baseIds[i];
+            // Blocked avatar items have no client profile (102000008 is
+            // hidden by the reference server). Shipping the item makes
+            // the client request UnlockProfile, receive no profile, and
+            // surface the generic network-busy popup.
+            if (BLOCKED_AVATARS.has(id)) continue;
             if (id === epBadgeId) continue;
             if (persistedById.has(id)) continue;
             items.push(itemsCatalog.baseItemAt(i));
@@ -65,6 +71,7 @@ function handleGetBackpack(reqObj, ctx) {
 
     // Merge persistent account backpack items (purchased store items, redeem items, tokens, vouchers, bundles, crates).
     for (const [pid, pit] of persistedById.entries()) {
+        if (BLOCKED_AVATARS.has(pid)) continue;
         if (pid === epBadgeId) continue;
         const cnt = Math.max(0, Math.trunc(Number(pit.cnt || 0)));
         if (cnt <= 0) continue;
@@ -93,7 +100,8 @@ function handleGetBackpack(reqObj, ctx) {
     const presentIds = new Set(items.map((it) => Number(it.id)));
     for (const rawId of extraIds) {
         const eid = Number(rawId);
-        if (!eid || eid === epBadgeId || presentIds.has(eid)) continue;
+        if (!eid || BLOCKED_AVATARS.has(eid)
+            || eid === epBadgeId || presentIds.has(eid)) continue;
         // Skip small skill IDs (e.g. 106, 3606) that aren't inventory items
         if (eid < 1000000) continue;
         presentIds.add(eid);

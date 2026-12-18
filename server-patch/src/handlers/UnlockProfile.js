@@ -21,8 +21,10 @@ const {
 const {
   isUnlockAll,
   normalizeAccountLoadout,
-  profilesOf
+  profilesOf,
+  selectedProfile
 } = require('./_skillLoadout');
+const { BLOCKED_AVATARS } = require('../db/avatars');
 
 async function handler(reqObj, ctx) {
   const authenticated = requireAccount(ctx);
@@ -36,8 +38,22 @@ async function handler(reqObj, ctx) {
     const account = (await repo.getById(authenticated.uid)) || authenticated;
     ensureWallet(account);
     normalizeAccountLoadout(account);
-    if (!isAvatarId(avatarId)) {
-      return { affected_profiles: [], award_items: [] };
+    if (!isAvatarId(avatarId) || BLOCKED_AVATARS.has(avatarId)) {
+      // Stale clients may still ask for a blocked avatar item they saw
+      // in an older backpack. Answer with the current selected profile
+      // instead of an empty protobuf: resBytes=0 was followed by
+      // repeated LoginGetProfile taps and the network-busy popup.
+      const current = selectedProfile(account);
+      ctx.logger.warn(
+        `[avatar] UnlockProfile blocked/invalid uid=${account.uid} `
+        + `avatar=${avatarId} -> selected=${current ? current.avatar_id : 0}`
+      );
+      await repo.save(account);
+      Object.assign(authenticated, account);
+      return {
+        affected_profiles: current ? [buildAvatarProfile(current)] : [],
+        award_items: []
+      };
     }
 
     const profiles = profilesOf(account);
@@ -47,9 +63,13 @@ async function handler(reqObj, ctx) {
       || isUnlockAll(account);
     if (!existing && !ownsItem) {
       ctx.logger.warn(`[avatar] UnlockProfile denied uid=${account.uid} unowned avatar=${avatarId}`);
+      const current = selectedProfile(account);
       await repo.save(account);
       Object.assign(authenticated, account);
-      return { affected_profiles: [], award_items: [] };
+      return {
+        affected_profiles: current ? [buildAvatarProfile(current)] : [],
+        award_items: []
+      };
     }
 
     let profile = existing;
@@ -98,8 +118,9 @@ async function handler(reqObj, ctx) {
       `[avatar] UnlockProfile uid=${account.uid} avatar=${avatarId} `
       + `lv=${profile ? profile.unlocked_level : 0} ts=${nowSecs()}`
     );
+    const affected = profile || selectedProfile(account);
     return {
-      affected_profiles: profile ? [buildAvatarProfile(profile)] : [],
+      affected_profiles: affected ? [buildAvatarProfile(affected)] : [],
       award_items: []
     };
   });

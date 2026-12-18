@@ -66,17 +66,17 @@ function roundTrip(typeName, obj) {
   const text = JSON.stringify(res);
   assert.ok(!text.includes('SMOKEY'), 'no stock SMOKEY line');
   const marquees = res.scroll_res.scrollMarquees;
-  assert.ok(marquees.length >= 9, `marquee rows ${marquees.length}`);
-  const langs = new Set(marquees.map((m) => m.language));
-  assert.ok(langs.has('ind') && langs.has('id') && langs.has('en'),
-    `marquee languages ${[...langs]}`);
+  assert.ok(marquees.length >= 3 && marquees.length <= 8,
+    `marquee rows ${marquees.length}`);
+  assert.ok(marquees.every((m) => m.language === 'ind'),
+    'v2.21: requested language only, no triplication');
   assert.ok(marquees.every((m) => m.region === 'ID'
     && m.country_code === 'ID'), 'marquee region ID, never ME');
   assert.ok(marquees.some((m) => m.content.includes('hozinking')
     || /\[FF[0-9A-F]{4}\]/.test(m.content)),
   'colourful blinking name line present');
-  assert.ok(res.broadcast_res.broadcast_messages.length >= 3,
-    'broadcast messages mirror marquee lines');
+  assert.strictEqual(res.broadcast_res.broadcast_messages.length, 1,
+    'v2.21: stock one broadcast message');
   assert.ok(res.broadcast_res.broadcast_messages
     .every((m) => !m.source.includes('SMOKEY')), 'broadcast no SMOKEY');
   roundTrip('LoginBroadcastRes', res);
@@ -98,15 +98,15 @@ function roundTrip(typeName, obj) {
   }
   console.log('clan misc valid JSON ok');
 
-  // --- Pet defaults: skin/skill non-zero on every path ---
+  // --- Pet defaults: skin retained, skill never invented (v2.21) ---
   normalizePetState(account);
   const pet = selectedPetInfo(account);
   assert.strictEqual(pet.id, 1300000119);
   assert.strictEqual(pet.skin_id, 1310000121, 'default pet skin');
   assert.strictEqual(defaultPetSkinId(1300000119), 1310000121);
-  assert.ok(pet.selected_skill_id !== 0, 'default pet skill non-zero');
-  assert.ok(pet.skills.some((s) => s.skill_id === pet.selected_skill_id),
-    'selected skill listed in pet skills');
+  assert.strictEqual(pet.selected_skill_id, 0,
+    'no placeholder pet skill (v2.20 pet-id placeholder removed)');
+  assert.deepStrictEqual(pet.skills, [], 'no invented pet skills');
   assert.strictEqual(petLogFields(account),
     `pet_id=1300000119 pet_skin_id=1310000121 `
     + `pet_skill_id=${pet.selected_skill_id}`);
@@ -115,15 +115,15 @@ function roundTrip(typeName, obj) {
   const selectedRow = list.pets.find((p) => p.id === 1300000119);
   assert.strictEqual(selectedRow.is_selected, true);
   assert.strictEqual(selectedRow.skin_id_proto, 1310000121);
-  assert.ok(selectedRow.selected_skill_id !== 0);
+  assert.strictEqual(selectedRow.selected_skill_id, 0);
   const skinRow = list.skins.find((s) => s.skin_id === 1310000121);
   assert.ok(skinRow, 'skin row present');
   assert.strictEqual(skinRow.pet_id, 1300000119, 'skin ownership pet_id');
   assert.strictEqual(skinRow.is_selected, true, 'skin is_selected');
   assert.ok(list.skins.some((s) => s.pet_id !== 0),
     'skins not all pet_id=0');
-  assert.ok(list.skills.some((s) => s.pet_id === 1300000119
-    && s.skill_id === pet.selected_skill_id), 'top-level skills populated');
+  assert.ok(!list.skills.some((s) => s.skill_id === 1300000119),
+    'top-level placeholder skill absent');
   roundTrip('CSGetPetListRes', list);
   console.log(`pet ok skin=${pet.skin_id} skill=${pet.selected_skill_id} `
     + `skins=${list.skins.length} skills=${list.skills.length}`);

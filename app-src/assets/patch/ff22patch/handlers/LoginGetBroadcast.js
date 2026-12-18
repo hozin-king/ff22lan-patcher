@@ -13,8 +13,11 @@
  *
  * This overlay reuses the GetScrollMarquee payload (liveops line +
  * marqueeLines: colourful-name welcome + rotating random lobby info,
- * emitted in ind/id/en for the caller's region, ID default) as scroll_res,
- * and mirrors the same lines into broadcast_res.broadcast_messages.
+ * emitted only in the requested language for the caller's region,
+ * ID default) as scroll_res. broadcast_res keeps the stock
+ * one-message shape; v2.20's triplicated languages + six mirrored
+ * messages were immediately followed by the client's generic
+ * network-busy popup in the device log despite HTTP 200.
  * When no account/dummy lines are available (pre-auth), a rotating
  * generic pool still replaces the stock line -- SMOKEY never returns.
  */
@@ -65,31 +68,29 @@ async function handler(reqObj, ctx) {
         lines.push(content);
       }
     }
-    marquees = [];
-    for (const language of ['ind', 'id', 'en']) {
-      lines.forEach((content, i) => {
-        marquees.push({
-          language,
-          order_in_this_language: i + 1,
-          content,
-          start_time: now - 60,
-          end_time: now + 86400 * 30,
-          region,
-          gos_pos: 0,
-          gos_url: '',
-          use_embedded_browser: false,
-          sub_go_pos: '',
-          country_code: region
-        });
-      });
-    }
+    const requested = String((reqObj && (reqObj.lang_name || reqObj.language)) || 'ind')
+      .toLowerCase();
+    const language = ['ind', 'id', 'en'].includes(requested) ? requested : 'ind';
+    marquees = lines.map((content, i) => ({
+      language,
+      order_in_this_language: i + 1,
+      content,
+      start_time: now - 60,
+      end_time: now + 86400 * 30,
+      region,
+      gos_pos: 0,
+      gos_url: '',
+      use_embedded_browser: false,
+      sub_go_pos: '',
+      country_code: region
+    }));
   }
 
   const nowMs = Date.now();
   return {
     scroll_res: { scrollMarquees: marquees },
     broadcast_res: {
-      broadcast_messages: lines.slice(0, 6).map((content, i) => ({
+      broadcast_messages: lines.slice(0, 1).map((content, i) => ({
         nickname: i === 0 ? 'FF22 LAN' : 'System',
         navigation_type: 0,
         source: content,
