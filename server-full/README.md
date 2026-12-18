@@ -5,9 +5,9 @@
 tidak disimpan di repo dan tidak tertanam di APK patcher.
 
 Paket ini diterbitkan sebagai aset rilis GitHub dengan tag tetap
-`server-v2`:
+`server-v3`:
 
-https://github.com/hozin-king/ff22lan-patcher/releases/download/server-v2/ff22server-full.zip
+https://github.com/hozin-king/ff22lan-patcher/releases/download/server-v3/ff22server-full.zip
 
 Patcher mengunduhnya sekali saat Patch pertama, memverifikasi ukuran +
 SHA-256 (konstanta di `ServerPackage.java`), lalu menyimpannya sebagai

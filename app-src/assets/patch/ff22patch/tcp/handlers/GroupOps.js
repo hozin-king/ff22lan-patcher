@@ -18,9 +18,11 @@ const dummy = require('../../handlers/_dummy');
 
 function modeFromGroup(group, ctx) {
   // Normalise stale group-record triples (Training changed from BR
-  // without maps) before they reach the queue (see matchmaker).
+  // without maps) before they reach the queue (see matchmaker). The
+  // full map_ids choice rides along for the random draw at match
+  // formation; members' available_maps are passed to enqueueParty.
   return matchmaker.normalizeMode({
-    map_id: (Array.isArray(group.map_ids) && group.map_ids[0]) || 1,
+    map_ids: matchmaker.sanitizeMapIds(group.map_ids),
     game_mode: group.game_mode || 1,
     match_mode: group.match_mode || 1,
     difficulty: group.difficulty || 0,
@@ -174,7 +176,10 @@ const changeHandler = {
   resType: 'tcp.Empty',
   async handler(reqObj, ctx) {
     return groups.runOp(ctx, async () => {
-      const group = await groups.change(ctx.account.uid, reqObj);
+      // Presence from raw bytes: absent group_mode/auto_group must not
+      // reset duo/squad to solo / auto-group off (defaults:true decode).
+      const present = groups.presentFields('tcp.GroupChangeReq', ctx.reqData);
+      const group = await groups.change(ctx.account.uid, reqObj, present);
       const info = groups.toGroupInfo(group);
       groups.broadcast(group, null, EGroup.CHANGE_NTF, 'tcp.GroupInfo', info);
       return {};
@@ -195,14 +200,24 @@ const startHandler = {
       const info = groups.toGroupInfo(group);
       const mode = modeFromGroup(group, ctx);
       const accounts = await resolveGroupMemberAccounts(group, ctx.account);
-      matchmaker.enqueueParty(accounts, mode, group.id);
+      // Downloaded maps per real member (dummies already excluded
+      // from accounts; their [1] must not restrict the draw).
+      const realIds = new Set(accounts.map((a) => Number(a.uid || a.account_id || 0)));
+      const availableByAccount = new Map();
+      for (const m of (group.members || [])) {
+        if (realIds.has(Number(m.account_id))) {
+          availableByAccount.set(Number(m.account_id),
+            matchmaker.sanitizeMapIds(m.available_maps));
+        }
+      }
+      matchmaker.enqueueParty(accounts, mode, group.id, availableByAccount);
       const avgWait = matchmaker.isTrainingMode(mode) ? 1 : 15;
       groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
         group_info: info,
         avg_wait_time_sec: avgWait
       });
       groups.broadcast(group, null, EMatchmaking.START_NTF, 'tcp.MatchmakingStartNtf', {
-        map_ids: matchmaker.isTrainingMode(mode) ? [mode.map_id] : info.map_ids,
+        map_ids: mode.map_ids,
         game_mode: mode.game_mode,
         difficulty: mode.difficulty,
         match_mode: mode.match_mode,

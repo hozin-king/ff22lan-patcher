@@ -87,7 +87,7 @@ function tokenClaims(token) {
 
   // --- 1. Solo Training forms instantly despite 60s timeout -------------
   const accA = makeAccount(10000401);
-  const ntfA = mmStart({ map_ids: [7], game_mode: 23, match_mode: 5 }, ctxFor(accA));
+  const ntfA = await mmStart({ map_ids: [7], game_mode: 23, match_mode: 5 }, ctxFor(accA));
   assert.deepStrictEqual(ntfA.map_ids, [7]);
   assert.strictEqual(ntfA.match_mode, 5);
   assert.strictEqual(ntfA.avg_wait_time_sec, 1, 'training avg wait is instant');
@@ -111,7 +111,7 @@ function tokenClaims(token) {
 
   // --- 3. Solo Training with empty map_ids repaired to map 7 ------------
   const accB = makeAccount(10000403);
-  const ntfB = mmStart({ map_ids: [], game_mode: 23, match_mode: 5 }, ctxFor(accB));
+  const ntfB = await mmStart({ map_ids: [], game_mode: 23, match_mode: 5 }, ctxFor(accB));
   assert.deepStrictEqual(ntfB.map_ids, [7], 'START_NTF map repaired');
   const sussB = await waitSuss(accB.uid);
   assert.ok(sussB && sussB.map_id === 7 && sussB.match_mode === 5,

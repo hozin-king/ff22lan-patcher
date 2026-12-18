@@ -99,7 +99,7 @@ CAVE_SIZE = 0x2000
 TRAIN_CAVE_OFF = 0x580600
 TRAIN_CAVE_SIZE = 0x2000
 TRAIN_CAVE_SHA256 = (
-    '833fec2bdcedfc05818fc4ffa037791e3b45d008b4a4ff7fc9014b0b448147d6')
+    '1bbc6c4fa2c1bf5c199ac9f553adf52277cb4fc1db44d526d5a488eb69ea912f')
 ZERO_SHA256 = (
     '9f1dcbc35c350d6027f98be0f5c8b43b42ca52b7604459c0c42be3aa88913d47')
 PHDR3_OFF = 0xe8
@@ -164,9 +164,10 @@ TRAIN_SITES = {
     # portal arena Training (sosial/tak dikenal -> battle, zona1 bebas)
     0x531ce0: ('a0000054', 0xD503201F), 0x531ce8: ('60000054', 0xD503201F),
     0x531cf0: ('01050054', 0x14000028), 0x531e50: ('c1140054', 0x17FFFFEE),
-    0x531ee0: ('400b0054', 0xD503201F), 0x532668: ('c00e0054', 0xD503201F),
+    0x531ee0: ('400b0054', 0x54FFF940), 0x532668: ('c00e0054', 0xD503201F),
     0x501f80: ('c7144039', 0x14023C77),  # PRI faksi lawan Training
     0x5224b0: ('02a45039', 0x1401b89a), 0x52d018: ('a60300b4', 0xb4000106),
+    0x51ec20: ('900b40f9', 0x1401c95f),  # reseed join bot (cave training)
     0x52d01c: ('870300b4', 0xb40000e7), 0x52d498: ('e7fbffb4', 0xb431d3c7),
 }
 SHARED_SITES = {

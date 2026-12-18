@@ -208,3 +208,50 @@ enter=1 juga). Jalur 334 tidak berubah. Situs ditambahkan ke
 log `[mm-udp] TRAINING cmd=466 open shop=1001 enter=true` diikuti
 `cmd=323 ... shop=1001 n=68`, lalu `cmd=326 add item=...` saat
 senjata dipilih.
+
+## Reseed join bot waiting island semua mode (18 Des 2026)
+
+Akar bot tidak masuk/tidak terlihat di waiting island (BR/
+BR-Ranked), area buy CS, dan Training: `PlayerJoin` bot hanya
+dikirim sekali saat admit (`admitFirst`/`admitLater`/`takeover`
+-> `sendBRBotJoinsTo`), tepat sesudah `JoinMatchRes` saat klien
+masih memuat scene. Burst yang hilang di fase itu tidak pernah
+diulang: mekanisme pemulihan bawaan `reseedJoinBurst` (dipicu
+`handleClientPos`, maks 12 burst berjarak >=1 dtk) hanya
+mengirim ulang join manusia + bot fallback, bukan bot
+BR/CS/Training, dan untuk Training langsung return. PRI/GRI
+memang di-stream berkala (`stream`: PRI semua mode, GRI BR hanya
+fase !=0, GRI Training), tetapi tanpa `PlayerJoin` avatar bot
+tidak pernah dibuat klien. Spawn/posisi bot sendiri sudah benar:
+BR di waiting island (x -10..18, z -6,5..6,5), CS di kotak spawn
+arena (`place_bot` saat setup), Training di titik wilayah.
+
+Perbaikan: hook entry `reseedJoinBurst` (0x51ec20) ke cave
+training `reseed_bots`. Non-Training menjalankan reseed asli
+lalu, hanya bila burst asli terjadi (counter `m+0x80` naik),
+mengirim ulang `sendBRBotJoinsTo` -> `bindPRIs` ->
+`sendBRBotEquipsTo` ke tiap sesi terhubung. Training menjalankan
+throttle yang sama sendiri (counter/waktu `m+0x80`/`m+0x88`)
+karena reseed asli return untuk Training. Gerbang mode di dalam
+`sendBRBotJoinsTo`/`sendBRBotEquipsTo` (BR asli, Training
+`gate_orr`, CS gate cave CS) menentukan mode yang mengirim;
+sosial/Lone Wolf slice bot kosong. Custom room ikut karena
+`match_mode=3` tidak mengubah flag mode matchserver
+(`game_mode` 1=BR, 15=CS, map7+23=Training). Handoff
+matchmaker/RoomStart diaudit: triple mode + `group_mode` + team
+sudah konsisten untuk BR/BR-Ranked/CS/Training/custom, tidak
+diubah.
+
+Bukti: patch dari binary asli (43 situs, cave 3408 byte),
+idempotent, flip 1 byte situs reseed ditolak; rantai
+training->CS dan CS saja idempotent (hash cave training +
+`TRAIN_SITES` 0x51ec20 diperbarui di `patch_cs_bots.py`);
+disassembly `reseed_bots` terverifikasi (frame 0x80, lokal di
+atas spill morestack `time.Time.Sub`); integrasi
+`MatchServerPatches.java` 119 entri apply ke binary asli +
+keadaan idempotent terverifikasi, diff terhadap integrasi
+sebelumnya hanya cave training + situs reseed, `javac` lolos.
+Belum uji perangkat: yang diharapkan bot terlihat di waiting
+island/buy/Training sejak detik pertama dan tetap terlihat;
+re-join berkala maks 12x berjarak >=1 dtk mengikuti pola reseed
+manusia bawaan.

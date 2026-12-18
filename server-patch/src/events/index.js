@@ -662,8 +662,7 @@ async function redeemUnlockAllCode(playerKey, code) {
     acc.all_items_unlocked = true;
     acc.unlock_all_redeemed_code = cleanCode;
     acc.unlock_all_redeemed_at = acc.unlock_all_redeemed_at || Date.now();
-    acc.elite_pass = true;
-    acc.ep_badge_count = Math.max(Number(acc.ep_badge_count || 0), 250);
+    require('../handlers/_elitePass').ensureElitePass(acc);
 
     // Unlock all characters (excluding blocked avatars) at Lv.6 with all 3 passive skill slots open.
     let unlockedCharacters = 0;

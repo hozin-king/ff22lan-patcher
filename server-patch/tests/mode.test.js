@@ -30,38 +30,44 @@ function roundTrip(typeName, obj) {
 }
 
 (async () => {
-  // --- GameOpeningInfo: original 4 + Lone Wolf ---------------------------
+  // --- GameOpeningInfo: BR per known map + CS/CS-Ranked/LW/Training ----
+  // (per-map BR detail lives in tests/map-catalog.test.js)
   delete process.env.FF22_LONEWOLF;
+  delete process.env.FF22_BR_MAPS;
   const res = gameOpening.handler({ region: 'ID', language: 'en' }, ctx);
   const modes = res.opening_info_list.gameOpeningInfos;
-  assert.strictEqual(modes.length, 6, 'catalogue has 6 entries');
+  assert.strictEqual(modes.length, 16, 'catalogue has 16 entries');
   const keys = modes.map((m) => `${m.map_id}/${m.game_mode}/${m.match_mode}`);
-  assert.deepStrictEqual(keys, ['1/1/2', '1/1/1', '1/15/6', '1/15/1', '11/43/1', '7/23/5']);
-  const lw = modes[4];
+  assert.deepStrictEqual(keys, [
+    '1/1/2', '3/1/2', '4/1/2', '5/1/2', '14/1/2', '21/1/2',
+    '1/1/1', '3/1/1', '4/1/1', '5/1/1', '14/1/1', '21/1/1',
+    '1/15/6', '1/15/1', '11/43/1', '7/23/5'
+  ]);
+  const lw = modes[14];
   assert.strictEqual(lw.tips, 'Lone Wolf');
   assert.strictEqual(lw.player_count_limit, '1');
   assert(lw.visual_map && lw.match_mode_image, 'poster urls non-empty');
-  assert.strictEqual(new Set(modes.map((m) => m.sort_id)).size, 6, 'sort_id unique');
+  assert.strictEqual(new Set(modes.map((m) => m.sort_id)).size, 16, 'sort_id unique');
 
   const decoded = roundTrip('GameOpeningInfoRes', res);
   const dModes = decoded.opening_info_list.gameOpeningInfos;
-  assert.strictEqual(dModes.length, 6);
-  assert.strictEqual(dModes[4].map_id, 11);
-  assert.strictEqual(dModes[4].game_mode, 43);
-  assert.strictEqual(dModes[4].match_mode, 1);
+  assert.strictEqual(dModes.length, 16);
+  assert.strictEqual(dModes[14].map_id, 11);
+  assert.strictEqual(dModes[14].game_mode, 43);
+  assert.strictEqual(dModes[14].match_mode, 1);
 
   // Kill switch restores the original catalogue exactly.
   process.env.FF22_LONEWOLF = '0';
+  process.env.FF22_BR_MAPS = '0';
   const off = gameOpening.handler({}, ctx).opening_info_list.gameOpeningInfos;
-  assert.strictEqual(off.length, 5, 'LW off, CS-Ranked still on');
+  assert.strictEqual(off.length, 5, 'LW+BR-maps off, CS-Ranked still on');
   assert(!off.some((m) => m.game_mode === 43));
-  delete process.env.FF22_LONEWOLF;
-  process.env.FF22_LONEWOLF = '0';
   process.env.FF22_CSRANKED = '0';
   const offBoth = gameOpening.handler({}, ctx).opening_info_list.gameOpeningInfos;
-  assert.strictEqual(offBoth.length, 4, 'both kill switches: original catalogue');
+  assert.strictEqual(offBoth.length, 4, 'all kill switches: original catalogue');
   delete process.env.FF22_LONEWOLF;
   delete process.env.FF22_CSRANKED;
+  delete process.env.FF22_BR_MAPS;
 
   // --- RoomCreateRule: CS/LW/BR/TDM/Training x Casual/League -------------
   delete process.env.FF22_ROOM_MODES;

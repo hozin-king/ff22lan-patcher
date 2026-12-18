@@ -47,6 +47,9 @@ F = dict(
     yawByte=0x5287d0, notifyRevive=0x4d1b60, sendVarAll=0x51dc90,
     priPayload=0x5024f0, trainingGRIPayload=0x52cdd0,
     mapassign_fast32=0x1a840, randIntn=0x1b2a10,
+    sendBRBotJoinsTo=0x4ec5e0, sendBRBotEquipsTo=0x4ec7f0,
+    bindPRIs=0x505960, reseedJoinBurstBody=0x51ec24,
+    timeNow=0xeb160, timeSub=0xe5f00,
 )
 CFG_DIFFICULTY = 0x1195fb0       # cfg+0x70 brBotDifficulty
 RESPAWN_POINTS = 0x1180ce0       # slice header []vec3, len 42
@@ -847,6 +850,110 @@ def build_cave():
     a.ldrb(7, 6, 0x5)
     a.b(0x501f84)
 
+
+    # --- reseed_bots: hook entry reseedJoinBurst (0x51ec20) ---
+    # Akar bot tidak tampil di waiting island/area awal semua mode:
+    # PlayerJoin bot hanya dikirim SEKALI saat admit (admitFirst/
+    # admitLater/takeover), tepat sesudah JoinMatchRes saat klien
+    # masih memuat scene; burst yang hilang di fase itu tidak pernah
+    # diulang. Mekanisme pemulihan bawaan reseedJoinBurst (dipicu
+    # handleClientPos, maks 12 burst berjarak >=1 dtk) hanya
+    # mengirim ulang join manusia + bot fallback, BUKAN bot BR/CS/
+    # Training, dan untuk Training malah langsung return. PRI/GRI
+    # memang di-stream berkala, tetapi tanpa PlayerJoin avatar bot
+    # tidak pernah dibuat klien.
+    # Wrapper ini: non-Training menjalankan reseed asli lalu, hanya
+    # bila burst asli benar-benar terjadi (counter m+0x80 naik),
+    # mengirim ulang join -> bindPRIs -> equip bot ke tiap sesi
+    # terhubung. Training menjalankan throttle yang sama sendiri
+    # (counter/waktu m+0x80/m+0x88 yang sama) lalu burst bot yang
+    # sama. Gerbang mode di dalam sendBRBotJoinsTo/EquipsTo
+    # (BR asli, Training gate_orr, CS gate cave CS) yang menentukan
+    # mode mana yang benar-benar mengirim; sosial/Lone Wolf bot
+    # slice kosong -> tidak ada kiriman. Berlaku BR/BR-Ranked
+    # (game_mode 1), CS, Training, dan custom room ketiganya
+    # (match_mode 3 tidak mengubah flag mode matchserver).
+    # frame 0x80: lokal >=0x38 di atas spill argumen morestack
+    # terbesar (time.Time.Sub 48 byte -> spill [sp+8,sp+0x38)).
+    # [sp,0x68]=m [sp,0x60]=counter sebelum [sp,0x58]=i
+    # [sp,0x50]=session [sp,0x48]=now.wall [sp,0x40]=now.ext
+    a.label('reseed_bots')
+    a.frame(0x80)
+    a.strx(0, SP, 0x68)                   # m
+    a.ldrx(16, 0, 0x80)                   # counter burst reseed
+    a.strx(16, SP, 0x60)
+    a.ldrb(16, 0, 0x410)                  # isTraining
+    a.tbnz(16, 0, 'reseed_train')
+    a.bl(F['reseedJoinBurstBody'])        # reseed asli (x0=m)
+    a.ldrx(0, SP, 0x68)
+    a.ldrx(16, 0, 0x80)
+    a.ldrx(17, SP, 0x60)
+    a.emit(0xEB11021F)                    # cmp x16,x17
+    a.bcond(0, 'reseed_done')             # EQ: tidak ada burst
+    a.b('reseed_send')
+    a.label('reseed_train')
+    a.ldrx(16, 0, 0x80)
+    a.cmpi(16, 12)
+    a.bcond(10, 'reseed_done')            # GE: cap 12 burst
+    a.bl(F['timeNow'])                    # x0,x1,x2 = now
+    a.strx(0, SP, 0x48)
+    a.strx(1, SP, 0x40)
+    a.ldrx(0, SP, 0x68)
+    a.ldrx(16, 0, 0x80)
+    a.cbz(16, 'reseed_train_burst')       # burst pertama
+    a.ldp(3, 4, 0, 0x88)                  # last.wall,last.ext
+    a.ldrx(5, 0, 0x98)                    # last.loc
+    a.ldrx(0, SP, 0x48)
+    a.ldrx(1, SP, 0x40)
+    a.movr(2, 31)                         # now.loc tidak dipakai Sub
+    a.bl(F['timeSub'])                    # x0 = now-last (ns)
+    a.movx(16, 0xCA00)
+    a.emit(0xF2A77350)                    # movk x16,#0x3b9a,lsl 16 (1e9)
+    a.emit(0xEB10001F)                    # cmp x0,x16
+    a.bcond(11, 'reseed_done')            # LT: <1 dtk, throttle
+    a.label('reseed_train_burst')
+    a.ldrx(0, SP, 0x68)
+    a.ldrx(16, SP, 0x48)
+    a.strx(16, 0, 0x88)                   # last.wall
+    a.ldrx(16, SP, 0x40)
+    a.strx(16, 0, 0x90)                   # last.ext (loc tetap: Sub abaikan)
+    a.ldrx(16, 0, 0x80)
+    a.addi(16, 16, 1)
+    a.strx(16, 0, 0x80)                   # counter++
+    a.label('reseed_send')
+    a.ldrx(0, SP, 0x68)
+    a.ldrx(16, 0, 0x580)                  # len brBots
+    a.cbz(16, 'reseed_done')
+    a.strx(31, SP, 0x58)                  # i = 0
+    a.label('reseed_loop')
+    a.ldrx(0, SP, 0x68)
+    a.ldrx(1, SP, 0x58)
+    a.ldrx(2, 0, 0x10)                    # len sessions
+    a.emit(0xEB02003F)                    # cmp x1,x2
+    a.bcond(10, 'reseed_done')            # GE
+    a.ldrx(2, 0, 0x8)                     # sessions ptr
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)                       # session
+    a.strx(2, SP, 0x50)
+    a.cbz(2, 'reseed_next')
+    a.ldrx(16, 2, 0x28)                   # conn session
+    a.cbz(16, 'reseed_next')
+    a.movr(1, 2)
+    a.bl(F['sendBRBotJoinsTo'])           # x0=m, x1=session
+    a.ldrx(0, SP, 0x50)
+    a.bl(F['bindPRIs'])                   # x0=session
+    a.ldrx(0, SP, 0x68)
+    a.ldrx(1, SP, 0x50)
+    a.bl(F['sendBRBotEquipsTo'])
+    a.label('reseed_next')
+    a.ldrx(1, SP, 0x58)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x58)
+    a.b('reseed_loop')
+    a.label('reseed_done')
+    a.unframe(0x80)
+    a.ret()
+
     # --- konstanta double (selaras 8) ---
     while (a.pc - CAVE_VA) % 8:
         a.nop()
@@ -981,10 +1088,17 @@ def sites(labels):
         0x531ce8: ('60000054', 0xD503201F),   # b.eq social -> nop
         0x531cf0: ('01050054', branch_word(0x531cf0, 0x531d90)),
         0x531e50: ('c1140054', branch_word(0x531e50, 0x531e08)),
-        0x531ee0: ('400b0054', 0xD503201F),   # zona 1 blocked -> nop
+        # Tujuan zona 1 (portal 1009 di map, sosial) TIDAK boleh lolos
+        # apa adanya: pemain ter-teleport ke spawn sosial = tetap di
+        # tempat, terlihat "tidak bisa masuk arena" (bukti perangkat
+        # v2.9.0). Alihkan ke pembangun tujuan portal 2 (arena zona 2).
+        0x531ee0: ('400b0054', 0x54000000 | (((0x531e08 - 0x531ee0) >> 2) & 0x7FFFF) << 5),
         0x532668: ('c00e0054', 0xD503201F),   # teleport zona 1 -> nop
         # penanda teman Training: PRI bot faksi lawan (lihat pri_faction)
         0x501f80: ('c7144039', b(0x501f80, 'pri_faction')),
+        # reseed join bot semua mode (lihat reseed_bots di cave):
+        # entry reseedJoinBurst ldr x16,[x28,#0x10] -> b cave
+        0x51ec20: ('900b40f9', b(0x51ec20, 'reseed_bots')),
         0x4efd24: ('238041fd', b(0x4efd24, 'path_goal')),
         # nav entry (ldr x16,[x28,#0x10])
         0x4fceb0: ('900b40f9', b(0x4fceb0, 'nav_segment_blocked')),

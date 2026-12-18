@@ -91,6 +91,13 @@ func (mt *Match) stepBR(now time.Time) {
 	// TODO battleroyale.go+br_bots.go+br_world_nav.go: plane/airship,
 	// zone stages, airdrop waves, bot AI (loot/combat/nav/vehicle/gloo/
 	// skill/squad-rescue), PRI/GRI stream, end check + settlement.
+	// Plane/drop bot (jangan ulangi bug asli): bot naik pesawat
+	// (physx=3, pos mengikuti jalur airline, vel=(end-start)/duration)
+	// dan relayBRBots WAJIB menyiarkan bot onboard physx=3 seperti
+	// manusia -- asli melewatinya sehingga bot tampak jatuh dari
+	// langit saat eject. Eject physx=4 di jumpFrac sepanjang jalur
+	// (bot setim mengikuti pemegang kendali), parasut physx=2 pada
+	// <=72m di atas permukaan mendarat, mendarat physx=0.
 }
 func (mt *Match) stepCS(now time.Time) {
 	// TODO round.go+cssync.go: Waiting->Prepare(buy)->Fight->Post phases,

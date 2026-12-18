@@ -16,9 +16,36 @@ Audit libmatchserver.so (Go arm64, simbol+DWARF utuh, FF22LAN 1.70.0):
   teamSize (groupMode 1/2/3 -> 2/3/4), sisanya tim sendiri mulai 15.
   Drop bot aslinya mandiri: jumpFrac+dropTarget hotspot per bot.
 
+Akar "bot langsung turun dari langit" (audit relay, 18 Des 2026):
+bot memang naik pesawat di server (prepareBRBotsForPlane physx=3,
+pos=pesawat; stepBRBots cabang onboard pos mengikuti jalur pesawat,
+eject physx=4 tepat di jumpFrac dengan ForceTeleportFull dari posisi
+pesawat, parasut physx=2 pada <=72 m di atas permukaan mendarat,
+mendarat physx=0). Tetapi relayBRBots (br_bots.go:2628) MELEWATI
+bot physx==3: klien tidak pernah menerima bot selama di pesawat,
+terakhir melihatnya di pulau tunggu, lalu pertama kali lagi saat
+sudah skydive physx=4 di titik eject -- tampak jatuh dari langit,
+bukan keluar dari pesawat. Manusia tidak begitu: payload gerakan
+klien physx=3 diteruskan streamMovement apa adanya. Vel bot selama
+onboard nol (prepare/step onboard menolkan vel penuh), jadi tanpa
+isi kecepatan pesawat klien hanya menerima lompatan posisi relay.
+
 Patch ini (cave VA 0x595000, file offset 0x585000, alokasi 0x800,
 LOAD R E filesz/memsz -> 0x585800; sesudah cave training 0x590600,
 CS 0x592600, behavior 0x594600):
+
+0. Bot onboard disiarkan dari pesawat. NOP cabang skip physx==3 di
+   relayBRBots 0x4fa0e4: bot physx=3 ikut payload gerakan yang sama
+   (pos=pesawat, facing=arah pesawat) tiap relay ~42 ms, seperti
+   manusia onboard; bot mati (life==2) dan bot di kendaraan tetap
+   dilewati, throttle jarak jauh hanya untuk physx=0 sehingga bot
+   udara selalu disiarkan. Transisi eject tetap ForceTeleportFull
+   physx=4 dari posisi pesawat saat itu juga.
+   Kecepatan onboard diisi kecepatan pesawat (end-start)/duration
+   airline di hook bot di bawah (semua bot, solo juga) agar klien
+   mengekstrapolasi bot sepanjang jalur pesawat di antara relay;
+   selama fase muat-scene vel tetap nol dari prepare (pesawat diam
+   di titik awal) dan pos= titik awal.
 
 1. Bot teammate mengikuti pemegang kendali. Hook di stepBRBots
    0x4f5898 (ldr d9,[bot,#0x1b8] jumpFrac, cabang onboard physx==3):
@@ -46,6 +73,7 @@ Input tidak diubah. Belum uji perangkat.
 Pemakaian: patch_plane_drop_follow.py <input.so> <output.so>
            patch_plane_drop_follow.py --emit-java
 """
+import hashlib
 import struct
 import sys
 
@@ -53,15 +81,23 @@ CAVE_VA = 0x595000
 CAVE_OFF = 0x585000
 CAVE_SIZE = 0x800
 NEW_FILESZ = 0x585800
-FILESZ_OK = (0x580580, 0x582600, 0x583000, 0x584600, 0x585000, 0x585800)
+FILESZ_OK = (0x580580, 0x582600, 0x583000, 0x584600, 0x585000, 0x585800,
+             0x586000)  # + spawn-ground cave 0x585800
 EJECT_PLAYER = 0x4E48C0
 BOT_HOOK_VA = 0x4F5898
 BOT_HOOK_ORIG = 0xFD40DC29      # ldr d9,[x1,#0x1b8]
 BOT_RETURN_VA = 0x4F589C
 LEADER_HOOK_VA = 0x4E4864
 LEADER_HOOK_ORIG = 0x94000017   # bl ejectBRPlayer
+RELAY_HOOK_VA = 0x4FA0E4
+RELAY_HOOK_ORIG = 0x54000060    # b.eq skip-bot (physx==3 onboard)
+NOP = 0xD503201F
+# Cave versi sebelumnya (tanpa relay onboard): boleh ditimpa agar
+# binary yang sudah terpatch plane-drop lama bisa di-upgrade.
+LEGACY_CAVE_SHA256 = (
+    "90008d90c9f54dcfa7ba70055f9417b44853e48b90dac5b8a988f4bd5f290d17")
 
-EQ, NE, GE, LT = 0, 1, 10, 11
+EQ, NE, GE, LT, HI = 0, 1, 10, 11, 8
 
 
 class Asm:
@@ -164,9 +200,15 @@ class Asm:
         self.emit(0x9E620000 | (rn << 5) | rd)
 
     def fmov_imm(self, rd, value):
-        # imm8 float AArch64 untuk 2.0/4.0/6.0
-        table = {2.0: 0x00, 4.0: 0x10, 6.0: 0x18}
+        # imm8 float AArch64 untuk 1.0/2.0/4.0/6.0
+        table = {1.0: 0x70, 2.0: 0x00, 4.0: 0x10, 6.0: 0x18}
         self.emit(0x1E601000 | (table[value] << 13) | rd)
+
+    def fdiv(self, rd, rn, rm):
+        self.emit(0x1E601800 | (rm << 16) | (rn << 5) | rd)
+
+    def fcmp_reg(self, rn, rm):
+        self.emit(0x1E602000 | (rm << 16) | (rn << 5))
 
     def fmov_zero(self, rd):
         self.emit(0x9E670000 | (31 << 5) | rd)  # fmov dd,xzr
@@ -220,6 +262,27 @@ def build_cave():
     a.ldrd(9, 1, 0x1B8)              # jumpFrac asli
     a.ldrx(9, SP, 0x568)             # Match (slot frame stepBRBots)
     a.cbz(9, "bot_done", is64=True)
+    # vel bot = kecepatan pesawat (airline start +0x440, end +0x458,
+    # duration +0x490) agar relay onboard mengikuti jalur pesawat;
+    # duration tidak sah (<=1, cerminan guard server) -> vel.x=0 saja
+    # (vel.y/z sudah dinolkan step onboard sebelum hook ini).
+    a.ldrd(10, 9, 0x490)             # duration
+    a.fmov_imm(11, 1.0)
+    a.fcmp_reg(10, 11)
+    a.bcond(HI, "bot_vel")
+    a.fmov_zero(10)
+    a.strd(10, 1, 0x148)             # vel.x = 0
+    a.b("bot_vel_done")
+    a.label("bot_vel")
+    for start, end, vel in ((0x440, 0x458, 0x148),
+                            (0x448, 0x460, 0x150),
+                            (0x450, 0x468, 0x158)):
+        a.ldrd(11, 9, start)
+        a.ldrd(12, 9, end)
+        a.fsub(11, 12, 11)
+        a.fdiv(11, 11, 10)
+        a.strd(11, 1, vel)
+    a.label("bot_vel_done")
     a.ldrb(10, 9, 0x423)             # groupMode
     a.cbz(10, "bot_done")
     a.ldrb(10, 1, 5)                 # bot.team
@@ -366,10 +429,19 @@ def patch(data):
         (LEADER_HOOK_VA, LEADER_HOOK_ORIG,
          branch_word(LEADER_HOOK_VA, labels["leader_eject"], link=True),
          "leader eject hook"),
+        (RELAY_HOOK_VA, RELAY_HOOK_ORIG, NOP,
+         "relay onboard hook (NOP skip physx==3)"),
     ]
     for va, orig, new, what in hooks:
         cur = word_at(va)
-        if cur not in (orig, new):
+        # leader hook versi lama menunjuk cave lama; terima branch lama
+        # apa adanya bila cave-nya memang cave lama (di-upgrade di bawah).
+        legacy_leader = (
+            va == LEADER_HOOK_VA and
+            hashlib.sha256(bytes(out[CAVE_OFF:CAVE_OFF + CAVE_SIZE]))
+            .hexdigest() == LEGACY_CAVE_SHA256 and
+            cur & 0xFC000000 == 0x94000000)
+        if cur not in (orig, new) and not legacy_leader:
             raise SystemExit("%s @%#x tidak cocok: %#010x" % (what, va, cur))
         struct.pack_into("<I", out, va - 0x10000, new)
 
@@ -378,12 +450,14 @@ def patch(data):
     if filesz not in FILESZ_OK or memsz not in FILESZ_OK:
         raise SystemExit("phdr LOAD R E tidak cocok: filesz=%#x memsz=%#x"
                          % (filesz, memsz))
-    struct.pack_into("<Q", out, 0x108, NEW_FILESZ)
-    struct.pack_into("<Q", out, 0x110, NEW_FILESZ)
+    # jangan kecilkan LOAD bila cave sesudahnya (spawn-ground) sudah ada
+    struct.pack_into("<Q", out, 0x108, max(filesz, NEW_FILESZ))
+    struct.pack_into("<Q", out, 0x110, max(memsz, NEW_FILESZ))
 
     region = bytes(out[CAVE_OFF:CAVE_OFF + CAVE_SIZE])
     padded = cave + bytes(CAVE_SIZE - len(cave))
-    if region != padded and any(region):
+    if (region != padded and any(region) and
+            hashlib.sha256(region).hexdigest() != LEGACY_CAVE_SHA256):
         raise SystemExit("cave plane-drop terisi asing (terpatch sebagian?)")
     out[CAVE_OFF:CAVE_OFF + CAVE_SIZE] = padded
     return bytes(out), labels
@@ -398,6 +472,8 @@ def emit_java():
         (BOT_HOOK_VA - 0x10000, BOT_HOOK_ORIG,
          branch_word(BOT_HOOK_VA, labels["bot_follow"]),
          "plane-drop bot follow hook"),
+        (RELAY_HOOK_VA - 0x10000, RELAY_HOOK_ORIG, NOP,
+         "plane-drop relay onboard (NOP skip physx==3)"),
     ]
     for off, orig, new, what in entries:
         print('            new BytePatch(%#xL, "%s", "%s", "%s"),'

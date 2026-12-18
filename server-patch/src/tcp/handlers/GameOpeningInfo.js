@@ -16,9 +16,21 @@
  * The matchmaker/room paths pass map/mode through with no whitelist, so
  * advertising the entry is the only missing piece. Kill switch:
  * FF22_LONEWOLF=0 restores the original 4-entry catalogue.
+ *
+ * Overlay (downloaded-map catalogue, 18 Dec 2026): BR is now advertised
+ * once per known BR map (see ../_mapcatalog.js for provenance of every
+ * id) for both BR-Ranked (match_mode 2) and classic BR (match_mode 1),
+ * Bermuda (map 1) first, so the client's 'Pilih Map' picker and the
+ * available_maps it reports via GroupOps line up with the server
+ * catalogue instead of Bermuda being the only map the server knows.
+ * Only Bermuda is proven end-to-end (match-server world/nav); the
+ * other maps are experimental until device-tested and carry is_new.
+ * Kill switch / restriction: FF22_BR_MAPS=0 (Bermuda only, original
+ * catalogue) or FF22_BR_MAPS=1,3 (only those maps).
  */
 const config = require('../../../config/default');
 const { EProtocol, EMatchmaking } = require('../protocol');
+const mapCatalog = require('../_mapcatalog');
 
 function resolveMainBaseUrl(ctx) {
   if (config.protocol && config.protocol.serverUrl) {
@@ -32,8 +44,9 @@ function resolveMainBaseUrl(ctx) {
   return `http://${host}:${mainPort}`;
 }
 
-const OPEN = (map_id, game_mode, match_mode, sort_id, tips, visualMapUrl, matchModeImageUrl = visualMapUrl, limit = '1;2;4', isNew = false) => ({
+const OPEN = (map_id, game_mode, match_mode, sort_id, tips, visualMapUrl, matchModeImageUrl = visualMapUrl, limit = '1;2;4', isNew = false, name = '') => ({
   map_id,
+  name,
   game_mode,
   match_mode,
   sort_id,
@@ -56,27 +69,32 @@ const OPEN = (map_id, game_mode, match_mode, sort_id, tips, visualMapUrl, matchM
 
 function buildOpenModes(baseUrl) {
   // Use new paths when replacing the card artwork so clients fetch fresh images.
-  // All three mode posters ship at the same 316x326 size, so card squeeze is
-  // purely the client grid dividing its fixed width by the entry count (6
-  // cards vs the original 4). The server cannot resize client cells; what it
-  // controls is order, label length and artwork. So: main modes first and
-  // Training last (the cards most likely to be clipped are the least
-  // important), tips kept to <=9 chars so labels fit narrow cards, no two
-  // neighbouring cards share artwork (only 3 clean posters exist in server
-  // assets; the royale_* ads have baked promo text), and the two added
-  // modes carry is_new so they are recognisable at a glance.
+  // Main modes first and Training last (the cards most likely to be clipped
+  // are the least important), tips kept to <=9 chars so labels fit narrow
+  // cards. The per-map BR entries share game_mode/match_mode/tips with the
+  // Bermuda entry of the same block: the client is expected to group them
+  // into one BR / BR-Ranked card with a 'Pilih Map' picker (that picker
+  // already lists downloaded maps client-side). If a device instead shows
+  // one squeezed card per entry, FF22_BR_MAPS=0 restores the old catalogue
+  // without a rebuild — that rendering is NOT yet device-proven.
   const rankPoster = `${baseUrl}/assets/br_ranked_mode_v2.jpg`;
   const brPoster = `${baseUrl}/assets/br_mode_v2.jpg`;
   const csPoster = `${baseUrl}/assets/cs_mode_v2.jpg`;
   const trainingPoster = `${baseUrl}/assets/br_mode.jpg`;
+  // BR per known map: ranked block first, then classic, Bermuda first
+  // in each block so the default selection stays the proven map.
+  // visual_map MUST remain non-empty because SetMapModeUI checks
+  // string.IsNullOrEmpty(visualMapUrl) before loading match_mode_image.
+  // tips stays the mode label ('BR-Ranked'/'BR', <=9 chars for narrow
+  // cards); the per-map label rides in the proto `name` field.
+  const brMaps = mapCatalog.advertisedBrMaps();
   const modes = [
-    // BR-Ranked (Bermuda, match_mode 2 -> UIGameModeRankItemController).
-    // visual_map MUST remain non-empty because SetMapModeUI checks
-    // string.IsNullOrEmpty(visualMapUrl) before loading match_mode_image.
-    OPEN(1, 1, 2, 0, 'BR-Ranked', rankPoster, rankPoster, '1;2;4'),
-
-    // Normal Battle Royale (Bermuda only, match_mode 1 -> UIGameModeClassicItemController).
-    OPEN(1, 1, 1, 0, 'BR', brPoster, brPoster, '1;2;4')
+    // BR-Ranked (match_mode 2 -> UIGameModeRankItemController).
+    ...brMaps.map((m) => OPEN(m.mapId, 1, 2, 0, 'BR-Ranked', rankPoster, rankPoster,
+      '1;2;4', m.support !== 'proven', mapCatalog.mapLabel(m.mapId))),
+    // Normal Battle Royale (match_mode 1 -> UIGameModeClassicItemController).
+    ...brMaps.map((m) => OPEN(m.mapId, 1, 1, 0, 'BR', brPoster, brPoster,
+      '1;2;4', m.support !== 'proven', mapCatalog.mapLabel(m.mapId)))
   ];
   if (!/^(0|false|no|off)$/i.test(String(process.env.FF22_CSRANKED || ''))) {
     // CS Ranked (map 1, game_mode 15, match_mode 6): settlement already
@@ -87,7 +105,7 @@ function buildOpenModes(baseUrl) {
     // distinguishes). Kill switch: FF22_CSRANKED=0.
     modes.push(OPEN(1, 15, 6, 0, 'CS-Ranked', csPoster, csPoster, '1;2;4', true));
   }
-  // Normal Clash Squad (Bermuda, match_mode 1).
+  // Normal Clash Squad (map 1, match_mode 1).
   modes.push(OPEN(1, 15, 1, 0, 'CS', csPoster, csPoster, '1;2;4'));
   if (!/^(0|false|no|off)$/i.test(String(process.env.FF22_LONEWOLF || ''))) {
     // Lone Wolf 1v1 (map 11, game_mode 43 FightClub, normal match_mode 1).
@@ -111,7 +129,7 @@ function handler(reqObj, ctx) {
   const modes = buildOpenModes(baseUrl);
   ctx.logger.info(
     `[tcp] GameOpeningInfo region="${reqObj.region || ''}" lang="${reqObj.language || ''}" ` +
-    `-> ${modes.length} open mode(s) assets=${baseUrl}/assets`
+    `-> ${modes.length} open mode(s) brMaps=[${mapCatalog.advertisedBrMaps().map((m) => m.mapId).join(',')}] assets=${baseUrl}/assets`
   );
   return {
     opening_info_list: { gameOpeningInfos: modes },

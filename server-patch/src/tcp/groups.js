@@ -420,7 +420,16 @@ async function setReady(accountId, ready) {
   });
 }
 
-async function change(captainId, req) {
+// Overlay: presence-aware change. The TCP router decodes requests with
+// protobuf defaults:true, so an absent group_mode arrives as 0 (SOLO) and
+// absent auto_group as false. Applying those defaults meant every
+// GroupChange that only switched mode card (BR classic/ranked) silently
+// reset duo/squad back to solo and killed auto-group -- "BR classic
+// tidak bisa duo/squad". Callers that decoded the raw bytes pass the
+// list of fields actually present; internal callers pass plain objects
+// whose keys are the intent.
+async function change(captainId, req, present) {
+  const has = (k) => (Array.isArray(present) ? present.includes(k) : req[k] != null);
   const bus = getBus();
   if (!bus) throw new GroupError(EGroupErr.NOGROUP);
   captainId = Number(captainId);
@@ -430,17 +439,17 @@ async function change(captainId, req) {
     const group = await loadGroup(bus, groupId);
     if (!group || !group.members.length) throw new GroupError(EGroupErr.NOGROUP);
     if (Number(group.members[0].account_id) !== captainId) throw new GroupError(EGroupErr.NOTGROUPCAPTAIN);
-    if (req.auto_group != null) group.auto_group = !!req.auto_group;
-    if (req.group_mode != null) {
+    if (has('auto_group')) group.auto_group = !!req.auto_group;
+    if (has('group_mode')) {
       if (group.members.length > capacityForMode(req.group_mode)) throw new GroupError(EGroupErr.INVALIDGROUPMODE);
       group.group_mode = Number(req.group_mode);
     }
     if (req.game_mode) group.game_mode = Number(req.game_mode);
     if (Array.isArray(req.map_ids) && req.map_ids.length) group.map_ids = req.map_ids.map(Number);
-    if (req.difficulty != null) group.difficulty = Number(req.difficulty);
+    if (has('difficulty')) group.difficulty = Number(req.difficulty);
     if (req.match_mode) group.match_mode = Number(req.match_mode);
-    if (req.required_rank != null) group.required_rank = Number(req.required_rank);
-    if (req.group_tag != null) group.group_tag = req.group_tag;
+    if (has('required_rank')) group.required_rank = Number(req.required_rank);
+    if (has('group_tag')) group.group_tag = req.group_tag;
     await saveGroup(bus, group);
     logger.info(`[group] CHANGE id=${group.id} mode=${group.game_mode} group_mode=${group.group_mode} match_mode=${group.match_mode} maps=[${group.map_ids.join(',')}]`);
     return group;
@@ -522,6 +531,16 @@ async function handleDisconnect(accountId) {
   }
 }
 
+/** Field names actually present on the wire (router decode uses
+ *  defaults:true, which hides absence). Returns null when undecodable. */
+function presentFields(typeName, buf) {
+  try {
+    const T = lookup(typeName);
+    if (!T || !buf || !buf.length) return [];
+    return Object.keys(T.decode(buf));
+  } catch (_) { return null; }
+}
+
 module.exports = {
   STATE_IDLE,
   STATE_MATCHMAKING,
@@ -541,6 +560,7 @@ module.exports = {
   kick,
   setReady,
   change,
+  presentFields,
   setPubPvt,
   changeAvailableMaps,
   setMatchmakingState,

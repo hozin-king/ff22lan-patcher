@@ -573,3 +573,55 @@ $ node tests/room-recruit.test.js    # ALL PASS
 Belum diuji di perangkat: tombol/efek skill aktif dan pasif di klien
 1.70 untuk tiap mode, serta apakah klien mengirim ID skill pet yang
 diharapkan `SelectPetSkill`. APK tidak di-build untuk perbaikan ini.
+
+## Katalog map BR terunduh (18 Des 2026)
+
+Klien melaporkan map yang sudah terunduh lewat `available_maps`
+(`GroupCreateReq`/`GroupChangeAvailableMapsReq`/`GroupAcceptJoinReq`,
+sudah disimpan + di-broadcast `GroupOps`/`groups.js`), dan pemilih
+"Pilih Map" BR menampilkan Bermuda (terpilih) + Paradise. Server
+sebelumnya hanya mengenal Bermuda, jadi katalognya kini diselaraskan
+dengan data klien 1.70 lokal — tidak ada ID karangan:
+
+- `protocol/gamemode_and_map_config.txt`: map BR = baris `mode_id=1`
+  dengan `is_open=true` → map 1 (config 1001, `PVP_Paradise`),
+  3 (3001, `PVP_Azores`), 4 (4001, `PVP_Sonoran`),
+  5 (5001, `PVP_NeoParadise`), 14 (14001, `PVP_Shangrila`),
+  21 (21001, `PVP_NeoParadise_MAX`, `optionalmap_max_res`).
+- `COW.proto` `EMapName` memberi nama internal per map; `MapType`
+  memberi nama tampil hanya untuk Bermuda=1001, Paradise=3001,
+  Sonoran=4001. Nama tampil map 5/14/21 tidak terbukti dari berkas
+  lokal, jadi katalog memakai nama internalnya (bukan tebakan
+  Purgatory/Kalahari/Alpine). Map 2 (Hyakki) hanya ada di `EMapName`
+  tanpa baris mode-1 → bukan map BR; 99 = Random semu.
+- Dukungan jujur: hanya Bermuda (map 1) terbukti ujung-ke-ujung
+  (dunia/nav/collider match server hanya Bermuda). Map BR lain
+  berstatus `experimental` (`is_new` di katalog): scene klien dikenal
+  dan hanya ditawarkan klien sesudah terunduh, tetapi nav bot/loot/
+  zona aman server untuk scene itu belum terbukti.
+
+Perubahan: helper bersama baru `src/tcp/_mapcatalog.js` (katalog BR +
+map dikenal lain, `normalizeMapIds`, `commonBrMaps` untuk irisan
+`available_maps` grup, `advertisedBrMaps`) dan
+`src/tcp/handlers/GameOpeningInfo.js` kini mengiklankan entri BR per
+map untuk BR-Ranked (`match_mode 2`) dan BR klasik (`match_mode 1`),
+Bermuda pertama, label map di field proto `name`, `tips` tetap label
+mode. Sakelar: `FF22_BR_MAPS=0` = Bermuda saja (katalog lama),
+`FF22_BR_MAPS=1,3` = hanya map itu (Bermuda selalu dipertahankan).
+`matchmaker.js` tidak disentuh paket ini; helper siap dipakai jalur
+antrean untuk memilih map dari irisan `available_maps`.
+
+```text
+$ node tests/map-catalog.test.js
+map-catalog.test.js: ALL PASS
+  brMaps=1:Bermuda/proven 3:Paradise/experimental 4:Sonoran/experimental 5:NeoParadise/experimental 14:Shangrila/experimental 21:NeoParadise_MAX/experimental catalogue=16 off=6
+$ node tests/mode.test.js   # regresi: ALL PASS (katalog 16 entri)
+```
+
+Belum diuji di perangkat: apakah klien mengelompokkan entri per map
+menjadi satu kartu BR/BR-Ranked dengan pemilih map (bukan 16 kartu
+sempit), apakah pilihan Paradise bertahan sampai antrean/token, dan
+apakah match di map selain Bermuda berjalan layak. Bila tampilan
+kartu rusak, `FF22_BR_MAPS=0` mengembalikan katalog lama tanpa build
+ulang. Berkas baru ini juga harus masuk manifest overlay aplikasi
+(`index.txt` count/hash) saat integrasi.

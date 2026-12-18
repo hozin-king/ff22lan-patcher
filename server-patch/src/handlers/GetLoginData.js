@@ -131,7 +131,7 @@ async function handleGetLoginData(reqObj, ctx) {
     // Both MUST be 0 to enter the lobby.
     queue_position: 0,
     need_waiting_secs: 0,
-    has_elite_pass: !!account.elite_pass,
+    has_elite_pass: true,
     badge_id: account.ep_badge_id || 1001000021,
     badge_cnt: account.ep_badge_count || 100,
     chat_addr: chatAddr,
@@ -140,16 +140,7 @@ async function handleGetLoginData(reqObj, ctx) {
       { region, node_name: 'node1', server_ip: nodePingAddress, is_default: true, warn_capacity: 1000 }
     ],
     show_rank: true,
-    elite_pass_basic_info: {
-      owned_pass: !!account.elite_pass,
-      ep_event_id: account.ep_event_id || 0,
-      start_time: account.ep_start_time || 0,
-      end_time: account.ep_end_time || 0,
-      ep_badge: account.ep_badge_id || 0,
-      gold_limit_improved: 0,
-      owned_fp_challenge: false,
-      badge_cnt: account.ep_badge_count || 0
-    },
+    elite_pass_basic_info: require('./_elitePass').basicInfo(account),
     rank_info: {
       account_id: account.uid,
       season_id: seasonCheck.season.seasonId,

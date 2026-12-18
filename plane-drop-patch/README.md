@@ -111,3 +111,44 @@ Pemakaian: `patch_plane_drop_follow.py <input.so> <output.so>`
 (input tidak diubah), `--emit-java` mencetak entri BytePatch.
 
 v2.6.0: leader_eject frame 0xf0, lokal +0x48 (morestack aman).
+
+## Perbaikan "bot langsung turun dari langit" (18 Des 2026)
+
+Akar: bot memang naik pesawat di server (prepare physx=3 pos=pesawat,
+step onboard pos mengikuti jalur, eject physx=4 di jumpFrac dari
+posisi pesawat, parasut physx=2 pada <=72 m, mendarat physx=0),
+tetapi `relayBRBots` (br_bots.go:2628) melewati bot physx==3.
+Klien tidak pernah menerima bot selama di pesawat; pertama kali lagi
+saat sudah skydive di titik eject, jadi tampak jatuh dari langit.
+Manusia physx=3 diteruskan `streamMovement` apa adanya.
+
+Perbaikan di `patch_plane_drop_follow.py` yang sama:
+
+0. NOP cabang skip physx==3 di relay 0x4fa0e4: bot onboard disiarkan
+   tiap relay ~42 ms (pos=pesawat, facing=arah pesawat), seperti
+   manusia onboard. Bot mati/kendaraan tetap dilewati; throttle
+   jarak jauh hanya physx=0, bot udara selalu disiarkan.
+   Vel onboard diisi kecepatan pesawat `(end-start)/duration`
+   airline di hook bot (semua bot termasuk solo) agar klien
+   mengekstrapolasi sepanjang jalur di antara relay; fase
+   muat-scene vel nol + pos titik awal dari prepare.
+   Eject/drop/parasut/mendarat memakai jalur asli yang sudah benar
+   (ForceTeleportFull physx=4 dari pesawat, skydive -26,5 m/s,
+   parasut -8,5 m/s pada <=72 m, mendarat physx=0), ditambah follow
+   pemegang kendali untuk bot setim di bawah.
+
+Verifikasi: `test_plane_drop.py` (byte situs, idempotent, hanya
+phdr+3 hook+cave berubah, simulasi urutan physx terlihat klien
+[3,4,2,0] dan eject tepat di jalur); cave 504 byte/126 instruksi
+di-disassembly ulang; patch dari binary asli dan upgrade dari
+binary terpatch plane-drop lama (cave lama dikenali via SHA-256)
+idempotent; binary korup ditolak. `MatchServerPatches.java`
+(app-src + repo) diperbarui bedah: entri relay, cave baru, branch
+leader baru; diterapkan ke binary asli hasilnya byte-identik dengan
+hasil upgrade `integration-work/final.so` lewat patch Python, dan
+idempotent pada hasil itu. Catatan: patcher Java pada APK yang
+sudah terpatch plane-drop versi lama akan menolak (cave lama tidak
+sama dengan original nol maupun cave baru) -- patch dari APK asli;
+jalur upgrade hanya ada di patch Python. Belum uji perangkat:
+apakah klien menggambar badan physx=3 di dalam pesawat atau hanya
+penanda, dan kehalusan ekstrapolasi vel, perlu dilihat di perangkat.

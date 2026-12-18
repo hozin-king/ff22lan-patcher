@@ -2,6 +2,12 @@
 
 /**
  * MATCHMAKING / GROUPSTART (MatchmakingGroupStartReq -> MatchmakingStartNtf)
+ *
+ * Random map: the full map_ids choice (req, else the group record)
+ * and every real member's available_maps (downloaded maps, from the
+ * group record — this req has no such field) go into the queue; the
+ * matchmaker draws one map from choice ∩ downloaded ∩ supported
+ * when the match forms (see matchmaker.pickMatchMap).
  */
 
 const { EProtocol, EMatchmaking, EGroup } = require('../protocol');
@@ -12,17 +18,25 @@ const dummy = require('../../handlers/_dummy');
 
 async function handler(reqObj, ctx) {
   const group = (reqObj.group_id ? await groups.get(reqObj.group_id) : null) || await groups.getByAccount(ctx.account.uid);
-  const mapIds = (Array.isArray(reqObj.map_ids) && reqObj.map_ids.length)
-    ? reqObj.map_ids.map(Number)
-    : (group && Array.isArray(group.map_ids) && group.map_ids.length ? group.map_ids : [1]);
+  const mapIds = matchmaker.sanitizeMapIds(reqObj.map_ids).length
+    ? matchmaker.sanitizeMapIds(reqObj.map_ids)
+    : matchmaker.sanitizeMapIds(group && group.map_ids);
   // Normalise: a group record created for BR and changed to Training
   // can carry stale map_ids [1] / match_mode 1 (see matchmaker).
   const mode = matchmaker.normalizeMode({
-    map_id: mapIds[0] || 1,
+    map_ids: mapIds,
+    // Preserved for the record; semantics unproven, so the draw does
+    // not honour it — the server draws at match formation.
+    random_map_id: Number(reqObj.random_map_id) || 0,
     game_mode: reqObj.game_mode || (group && group.game_mode) || 1,
     match_mode: reqObj.match_mode || (group && group.match_mode) || 1,
     difficulty: reqObj.difficulty || (group && group.difficulty) || 0,
-    group_mode: reqObj.group_mode != null ? Number(reqObj.group_mode) : (group ? group.group_mode : 0),
+    // defaults:true decode: absent group_mode arrives as 0 (SOLO) and
+    // would override the lobby's duo/squad choice; use wire presence.
+    group_mode: (groups.presentFields('MatchmakingGroupStartReq', ctx.reqData) || [])
+      .includes('group_mode')
+      ? Number(reqObj.group_mode)
+      : (group && group.group_mode != null ? Number(group.group_mode) : 0),
     host: ctx.localAddress || ''
   });
 
@@ -66,7 +80,19 @@ async function handler(reqObj, ctx) {
   }
 
   const partyId = Number(reqObj.group_id || (group && group.id) || ctx.account.uid);
-  matchmaker.enqueueParty(accounts, mode, partyId);
+  // Downloaded maps per real member (dummies excluded above: bots
+  // fill their seats, their [1] must not restrict the draw).
+  const availableByAccount = new Map();
+  if (group && Array.isArray(group.members)) {
+    const realIds = new Set(accounts.map((a) => Number(a.uid || a.account_id || 0)));
+    for (const m of group.members) {
+      if (realIds.has(Number(m.account_id))) {
+        availableByAccount.set(Number(m.account_id),
+          matchmaker.sanitizeMapIds(m.available_maps));
+      }
+    }
+  }
+  matchmaker.enqueueParty(accounts, mode, partyId, availableByAccount);
 
   if (group) {
     await groups.setMatchmakingState(group.id, true);
@@ -78,7 +104,7 @@ async function handler(reqObj, ctx) {
   }
 
   const ntf = {
-    map_ids: matchmaker.isTrainingMode(mode) ? [mode.map_id] : mapIds,
+    map_ids: mode.map_ids,
     game_mode: mode.game_mode,
     difficulty: mode.difficulty,
     match_mode: mode.match_mode,
@@ -95,7 +121,7 @@ async function handler(reqObj, ctx) {
 
   ctx.logger.info(
     `[tcp] MatchmakingGroupStart uid=${ctx.account.uid} group=${partyId} members=[${accounts.map((a) => a.uid).join(',')}] ` +
-    `game_mode=${mode.game_mode} group_mode=${mode.group_mode} map=${mode.map_id} match_mode=${mode.match_mode}`
+    `game_mode=${mode.game_mode} group_mode=${mode.group_mode} maps=[${mode.map_ids.join(',')}] match_mode=${mode.match_mode}`
   );
   return ntf;
 }

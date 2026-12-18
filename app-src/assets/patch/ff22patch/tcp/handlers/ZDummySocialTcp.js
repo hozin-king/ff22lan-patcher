@@ -165,7 +165,8 @@ async function ensureGroupCapacity(group, needed, callerId, ctx) {
 
 function modeFromGroup(group, ctx) {
   return {
-    map_id: (Array.isArray(group.map_ids) && group.map_ids[0]) || 1,
+    // Full choice for the random draw (see matchmaker.pickMatchMap).
+    map_ids: matchmaker.sanitizeMapIds(group.map_ids),
     game_mode: group.game_mode || 1,
     match_mode: group.match_mode || 1,
     difficulty: group.difficulty || 0,
@@ -201,7 +202,16 @@ async function startGroupMatch(group, ctx) {
   if (!accounts.length) return false;
   await groups.setMatchmakingState(group.id, true);
   const info = groups.toGroupInfo(group);
-  matchmaker.enqueueParty(accounts, modeFromGroup(group, ctx), group.id);
+  // Downloaded maps per real member (dummies excluded from accounts).
+  const realIds = new Set(accounts.map((a) => Number(a.uid || a.account_id || 0)));
+  const availableByAccount = new Map();
+  for (const m of (group.members || [])) {
+    if (realIds.has(Number(m.account_id))) {
+      availableByAccount.set(Number(m.account_id),
+        matchmaker.sanitizeMapIds(m.available_maps));
+    }
+  }
+  matchmaker.enqueueParty(accounts, modeFromGroup(group, ctx), group.id, availableByAccount);
   groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
     group_info: info, avg_wait_time_sec: 15
   });

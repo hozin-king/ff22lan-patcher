@@ -279,3 +279,12 @@ situs portal training tidak berubah, flip 1 byte situs nav baru
 ditolak, `test_spawn_inside.py` lolos 12 arena. Berkas `.so` di
 direktori ini masih hasil lama. Belum uji perangkat: gerak/rush/
 tembak/loncat/emote bot CS di klien belum terbukti.
+
+Reseed join bot (18 Des 2026): bot CS ikut terkirim ulang pada
+burst `reseedJoinBurst` lewat wrapper cave training (lihat
+`training-patch/README.md`); gerbang `gate_joins`/`gate_equips`
+cave CS yang membuka CS. `TRAIN_CAVE_SHA256` dan `TRAIN_SITES`
+(0x51ec20) diperbarui; rantai training->CS + idempotensi +
+CS saja terverifikasi ulang. Varian CS saja (tanpa cave
+training) tidak mendapat reseed bot — build final selalu
+training+CS. Belum uji perangkat.

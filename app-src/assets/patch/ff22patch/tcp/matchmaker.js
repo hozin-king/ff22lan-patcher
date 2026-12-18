@@ -70,6 +70,27 @@
  * socket THEY reached us on (gateway stamps mmhost:<uid> at auth;
  * queue mode.host is the fallback). Fleet allocation still picks one
  * shared instance address for everybody.
+ *
+ * OVERLAY (random map): the start handlers used to collapse the
+ * client's multi-map choice to map_ids[0] and drop available_maps
+ * (downloaded maps) entirely. The queue mode now carries the full
+ * map_ids choice plus available_maps (per party: the intersection of
+ * the real members' downloaded maps, stamped identically on every
+ * member so a party can never split across queue buckets). When a
+ * match forms, formMatch draws ONE map at random from
+ * choice ∩ downloaded ∩ matchserver-supported. Supported is honest,
+ * not aspirational: for BR only Bermuda (map 1) has proven nav /
+ * colliders in the match server, so other BR maps the client picked
+ * are excluded from the draw and logged as unsupported instead of
+ * being forced into a match the server cannot run; an empty draw
+ * falls back to Bermuda, also logged. Once another map's nav is
+ * proven, list it in FF22_SUPPORTED_MAPS (comma-separated, in
+ * addition to Bermuda) and it joins the draw with no code change.
+ * Mode-bound maps keep their proven map (Training 7, Lone Wolf 11,
+ * CS/TDM 1); unknown non-BR modes keep the client's map untouched.
+ * The queue bucket key uses the effective candidate set, so players
+ * whose draws could not satisfy each other never merge into one
+ * match, while [1,2] and [2,1] (same candidates) still do.
  */
 
 const crypto = require('crypto');
@@ -114,34 +135,160 @@ if (!host) {
   getLocalIp().then((ip) => { if (ip) host = ip; }).catch(() => {});
 }
 
-const modeKey = (m) => {
-  const gm = Number(m.game_mode || 0);
-  const grp = gm === 1 ? Number(m.group_mode || 0) : 0;
-  return `${m.match_mode}:${gm}:${m.map_id}:${m.difficulty || 0}:${grp}`;
-};
-
+const BERMUDA_MAP = 1; // only BR map with proven match-server nav/colliders
 const TRAINING_MAP = 7;
 const TRAINING_GAME_MODE = 23;
 const TRAINING_MATCH_MODE = 5; // tcp.MatchMode.TRAINING
 const ROOM_MATCH_MODE = 3;     // tcp.MatchMode.ROOM (custom room)
 
+// Positive integer map ids, de-duplicated, client order preserved.
+function sanitizeMapIds(list) {
+  const out = [];
+  for (const v of (Array.isArray(list) ? list : [])) {
+    const n = Number(v);
+    if (Number.isInteger(n) && n > 0 && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+// Maps the match server is PROVEN to run for this mode, or null when
+// we have no evidence either way (unknown non-BR mode: keep the
+// client's map, invent no restriction). BR: Bermuda only — its
+// nav/colliders are the ones embedded in the match server; other BR
+// maps join only via FF22_SUPPORTED_MAPS once their nav is proven.
+// Mode-bound maps are the catalogue triples already handed off today.
+function supportedMapsForMode(mode) {
+  const gm = Number(mode && mode.game_mode) || 0;
+  if (gm === TRAINING_GAME_MODE) return [TRAINING_MAP];
+  if (gm === 1) {
+    const extra = sanitizeMapIds(String(process.env.FF22_SUPPORTED_MAPS || '').split(','));
+    return sanitizeMapIds([BERMUDA_MAP, ...extra]);
+  }
+  if (gm === 15 || gm === 24) return [BERMUDA_MAP]; // CS / TDM catalogue map
+  if (gm === 43) return [11]; // Lone Wolf FightClub (setupMatch map 11 + mode 43)
+  return null;
+}
+
+// Safe map when the draw is empty: Bermuda for BR (and CS/TDM,
+// whose catalogue map it is); a mode-bound mode falls back to its
+// own proven map, never to Bermuda with a foreign game_mode.
+function fallbackMapForMode(mode) {
+  const supported = supportedMapsForMode(mode);
+  return supported && supported.length === 1 ? supported[0] : BERMUDA_MAP;
+}
+
+// Effective draw candidates for ONE queue mode: choice ∩ downloaded ∩
+// supported. available_maps is the client's downloaded BR maps, so
+// it only restricts BR — a group member record defaulting it to [1]
+// must not pull Training (7) or Lone Wolf (11) into a Bermuda
+// fallback. Within BR, an empty available_maps means "client did
+// not tell us" (old solo start), not "downloaded nothing", so it
+// restricts nothing; a non-empty one is honoured strictly.
+function candidateMaps(mode) {
+  const m = mode || {};
+  const choice = sanitizeMapIds(m.map_ids).length
+    ? sanitizeMapIds(m.map_ids)
+    : [Number(m.map_id) || BERMUDA_MAP];
+  const downloaded = Number(m.game_mode) === 1 ? sanitizeMapIds(m.available_maps) : [];
+  const supported = supportedMapsForMode(m);
+  return choice.filter((id) => (!downloaded.length || downloaded.includes(id))
+    && (!supported || supported.includes(id)));
+}
+
 // Canonicalise a mode triple. Training only exists as map 7 + game_mode
 // 23 (+ match_mode 5 outside custom rooms); any one of those markers
 // arriving with stale companions (default map 1, group-record
 // match_mode 1) is repaired to the catalogue triple instead of being
-// handed to the match server as a mode it does not recognise.
+// handed to the match server as a mode it does not recognise. The
+// full map_ids choice + available_maps ride along for the random
+// draw at formMatch; map_id stays map_ids[0] until that draw, so
+// every pre-match consumer (logs, room token) sees what it saw
+// before.
 function normalizeMode(mode) {
   const m = { ...(mode || {}) };
   const isTraining = Number(m.game_mode) === TRAINING_GAME_MODE
     || Number(m.match_mode) === TRAINING_MATCH_MODE;
+  m.map_ids = sanitizeMapIds(m.map_ids);
+  if (!m.map_ids.length && Number(m.map_id) > 0) m.map_ids = [Number(m.map_id)];
+  m.available_maps = sanitizeMapIds(m.available_maps);
   if (isTraining) {
     m.map_id = TRAINING_MAP;
+    m.map_ids = [TRAINING_MAP];
     m.game_mode = TRAINING_GAME_MODE;
     if (Number(m.match_mode) !== ROOM_MATCH_MODE) m.match_mode = TRAINING_MATCH_MODE;
+  } else {
+    if (!m.map_ids.length) m.map_ids = [BERMUDA_MAP];
+    // An explicit map_id is the already-drawn (or fallback, or room)
+    // map and wins over the choice list — re-deriving it from
+    // map_ids[0] here would undo the draw in buildPrepareToken.
+    // Only an absent map_id defaults to the first choice.
+    if (!(Number(m.map_id) > 0)) m.map_id = m.map_ids[0];
+    else m.map_id = Number(m.map_id);
   }
   return m;
 }
 const isTrainingMode = (mode) => Number(mode && mode.game_mode) === TRAINING_GAME_MODE;
+
+// Draw the match map once, when the match forms: random from the
+// intersection of every entry's choice, every entry's downloaded
+// maps (unknown = unrestricted), and the match-server-supported
+// set. Empty intersection (nothing chosen is both downloaded and
+// supported) falls back to Bermuda — never force a map the match
+// server has no proven nav for. `unsupported` names chosen+
+// downloaded maps excluded only for lack of match-server support,
+// so the caller can log that honestly instead of silently dropping
+// the player's pick. rng is injectable for tests.
+function pickMatchMap(rawMode, entries, rng = Math.random) {
+  const mode = normalizeMode(rawMode);
+  const list = (Array.isArray(entries) && entries.length) ? entries : [{ mode }];
+  let choice = null;
+  let downloaded = null; // null = nobody reported downloaded maps
+  for (const e of list) {
+    const em = normalizeMode((e && e.mode) || mode);
+    choice = choice === null ? [...em.map_ids]
+      : choice.filter((id) => em.map_ids.includes(id));
+    // Downloaded-map restriction is BR-only (see candidateMaps).
+    if (Number(mode.game_mode) === 1 && em.available_maps.length) {
+      downloaded = downloaded === null ? [...em.available_maps]
+        : downloaded.filter((id) => em.available_maps.includes(id));
+    }
+  }
+  const supported = supportedMapsForMode(mode);
+  const inDownloaded = (id) => downloaded === null || downloaded.includes(id);
+  const candidates = (choice || []).filter((id) => inDownloaded(id)
+    && (!supported || supported.includes(id)));
+  const unsupported = supported
+    ? (choice || []).filter((id) => inDownloaded(id) && !supported.includes(id))
+    : [];
+  if (candidates.length) {
+    const idx = Math.min(candidates.length - 1,
+      Math.max(0, Math.floor(rng() * candidates.length)));
+    return {
+      map_id: candidates[idx], candidates, choice: choice || [],
+      downloaded, supported, unsupported, fallback: false
+    };
+  }
+  return {
+    map_id: fallbackMapForMode(mode), candidates, choice: choice || [],
+    downloaded, supported, unsupported, fallback: true
+  };
+}
+
+// Queue bucket: mode identity + effective candidate set (sorted, so
+// choice order does not fragment the queue; empty draw buckets with
+// the Bermuda fallback it will actually play). Players whose
+// candidate sets differ never merge — a draw satisfying one could
+// strand the other on a map they did not pick or have not
+// downloaded. Party members share one stamped mode (see
+// enqueueParty), so a party always lands in one bucket.
+const modeKey = (m) => {
+  const mode = normalizeMode(m);
+  const gm = Number(mode.game_mode || 0);
+  const grp = gm === 1 ? Number(mode.group_mode || 0) : 0;
+  const cands = candidateMaps(mode);
+  const mapPart = (cands.length ? [...cands].sort((a, b) => a - b) : [fallbackMapForMode(mode)]).join('.');
+  return `${mode.match_mode}:${gm}:${mapPart}:${mode.difficulty || 0}:${grp}`;
+};
 
 function staticAddr(preferredHost) {
   const preferred = preferredHost && !/^(0\.|::)/.test(String(preferredHost))
@@ -221,24 +368,48 @@ function enqueue(account, _gateway, rawMode, partyId = 0) {
   const mode = normalizeMode(rawMode);
   enqueueOne(bus, account, mode, partyId, 1)
     .catch((e) => logger.warn(`[mm] enqueue uid=${accountId}: ${e.message}`));
-  logger.info(`[mm] enqueue uid=${accountId} mode=${modeKey(mode)} host=${mode.host || '-'}${partyId ? ` party=${partyId}` : ''}`);
+  logger.info(`[mm] enqueue uid=${accountId} mode=${modeKey(mode)} maps=[${mode.map_ids.join(',')}] available=[${mode.available_maps.join(',')}] host=${mode.host || '-'}${partyId ? ` party=${partyId}` : ''}`);
 }
 
-function enqueueParty(accounts, rawMode, partyId) {
+// availableByAccount (optional Map/object uid -> available_maps):
+// each real member's downloaded maps. The party draw can only use
+// maps EVERY member has, so the intersection (members who reported
+// nothing restrict nothing) is stamped identically on every entry —
+// identical mode, one queue bucket, party never splits — while each
+// entry also keeps its own list as own_available_maps.
+function enqueueParty(accounts, rawMode, partyId, availableByAccount) {
   const bus = getBus();
   if (!bus || !Array.isArray(accounts) || !accounts.length) return;
   const mode = normalizeMode(rawMode);
   const pid = Number(partyId || 0);
   const ids = [];
   const partySize = accounts.filter((a) => Number(a && (a.uid || a.account_id) || 0)).length;
+  const ownAvailable = (uid) => {
+    if (!availableByAccount) return null;
+    const v = availableByAccount instanceof Map
+      ? availableByAccount.get(uid) : availableByAccount[uid];
+    return v == null ? null : sanitizeMapIds(v);
+  };
+  let partyAvailable = null;
+  for (const acc of accounts) {
+    const uid = Number(acc && (acc.uid || acc.account_id) || 0);
+    const own = uid ? ownAvailable(uid) : null;
+    if (own && own.length) {
+      partyAvailable = partyAvailable === null ? [...own]
+        : partyAvailable.filter((id) => own.includes(id));
+    }
+  }
+  if (partyAvailable !== null) mode.available_maps = partyAvailable;
   for (const acc of accounts) {
     const accountId = Number(acc && (acc.uid || acc.account_id) || 0);
     if (!accountId) continue;
     ids.push(accountId);
-    enqueueOne(bus, acc, mode, pid, partySize)
+    const own = ownAvailable(accountId);
+    const entryMode = own ? { ...mode, own_available_maps: own } : mode;
+    enqueueOne(bus, acc, entryMode, pid, partySize)
       .catch((e) => logger.warn(`[mm] enqueueParty uid=${accountId}: ${e.message}`));
   }
-  logger.info(`[mm] enqueueParty party=${pid} players=[${ids.join(',')}] mode=${modeKey(mode)} host=${mode.host || '-'}`);
+  logger.info(`[mm] enqueueParty party=${pid} players=[${ids.join(',')}] mode=${modeKey(mode)} maps=[${mode.map_ids.join(',')}] available=[${mode.available_maps.join(',')}] host=${mode.host || '-'}`);
 }
 
 function cancel(accountId) {
@@ -422,7 +593,22 @@ async function tick() {
 async function formMatch(entries) {
   const bus = getBus();
   const matchId = await bus.incr(SEQ_KEY);
-  const mode = normalizeMode(entries[0].mode);
+  // Random map, drawn once for the whole match (see pickMatchMap):
+  // suss + every prepare_token below carry this one map_id.
+  const pick = pickMatchMap(entries[0].mode, entries);
+  const mode = { ...normalizeMode(entries[0].mode), map_id: pick.map_id };
+  if (pick.unsupported.length) {
+    logger.warn(`[mm] map [${pick.unsupported.join(',')}] dipilih+terunduh tapi matchserver belum mendukungnya `
+      + `(nav terbukti: [${(pick.supported || []).join(',')}]) — dikeluarkan dari undian, tidak dipaksakan`);
+  }
+  if (pick.fallback) {
+    logger.warn(`[mm] undian map kosong (pilihan=[${pick.choice.join(',')}] `
+      + `terunduh=${pick.downloaded === null ? 'tidak dilaporkan' : `[${pick.downloaded.join(',')}]`} `
+      + `didukung=${pick.supported === null ? 'tanpa batas bukti' : `[${pick.supported.join(',')}]`}) `
+      + `— fallback aman map ${pick.map_id}`);
+  } else if (pick.candidates.length > 1) {
+    logger.info(`[mm] random map: undian [${pick.candidates.join(',')}] -> map ${pick.map_id}`);
+  }
   // Fleet: ONE shared instance address for the whole match. Static
   // (embedded): per-player address below, from each player's own
   // socket host — never the captain's for everybody (see header).
@@ -430,7 +616,7 @@ async function formMatch(entries) {
   const secret = '00112233445566778899aabbccddeeff'; // hex; client does HexStringToByte()
   const ids = entries.map((e) => e.accountId);
   await bus.hdel(QUEUE_KEY, ...ids); // claim: remove from the shared queue so no other tick re-forms
-  logger.info(`[mm] MATCH #${matchId} mode=${modeKey(mode)} players=[${ids.join(',')}] -> ${fleetAddr || 'per-player static'}`);
+  logger.info(`[mm] MATCH #${matchId} mode=${modeKey(mode)} map=${mode.map_id} players=[${ids.join(',')}] -> ${fleetAddr || 'per-player static'}`);
 
   const Suss = lookup('MatchmakingSussNtf');
   const isBR = Number(mode.game_mode) === 1;
@@ -557,5 +743,9 @@ module.exports = {
   staticAddr,
   nextMatchId,
   normalizeMode,
-  isTrainingMode
+  isTrainingMode,
+  sanitizeMapIds,
+  supportedMapsForMode,
+  candidateMaps,
+  pickMatchMap
 };
