@@ -28,7 +28,7 @@ const path = require('path');
 process.env.FF22_DUMMY = '1';
 process.env.FF22_EMBEDDED = '1';
 process.env.MM_TIMEOUT_MS = '60000'; // only instant-Training may form
-process.env.MM_TICK_MS = '50';
+process.env.MM_TICK_MS = '60000'; // kick-on-enqueue must form Training, not the poll
 delete process.env.DATABASE_URL;
 delete process.env.DB_URL;
 delete process.env.MATCH_PUBLIC_HOST;
@@ -90,7 +90,7 @@ function tokenClaims(token) {
   const ntfA = await mmStart({ map_ids: [7], game_mode: 23, match_mode: 5 }, ctxFor(accA));
   assert.deepStrictEqual(ntfA.map_ids, [7]);
   assert.strictEqual(ntfA.match_mode, 5);
-  assert.strictEqual(ntfA.avg_wait_time_sec, 1, 'training avg wait is instant');
+  assert.strictEqual(ntfA.avg_wait_time_sec, 0, 'training avg wait is instant');
   const sussA = await waitSuss(accA.uid);
   assert.ok(sussA, 'solo Training formed without waiting MM_TIMEOUT_MS');
   assert.strictEqual(sussA.map_id, 7);
@@ -129,7 +129,7 @@ function tokenClaims(token) {
     ctxFor(accC));
   assert.deepStrictEqual(ntfC.map_ids, [7], 'group START_NTF map repaired');
   assert.strictEqual(ntfC.match_mode, 5);
-  assert.strictEqual(ntfC.avg_wait_time_sec, 1);
+  assert.strictEqual(ntfC.avg_wait_time_sec, 0);
   const [sussC, sussD] = [await waitSuss(accC.uid), await waitSuss(accD.uid)];
   assert.ok(sussC && sussD, 'duo Training party both handed off');
   assert.strictEqual(sussC.match_id, sussD.match_id, 'party formed ONE match (not split)');
@@ -171,6 +171,6 @@ function tokenClaims(token) {
 
   await matchmaker.stopService();
   console.log('training-entry.test.js: ALL PASS');
-  console.log('  instant=1 csControlWaits=1 emptyMaps=7 staleGroup=7/23/5 duoGroupMode=1 partyOneMatch=1 room=7/23/3');
+  console.log('  instantKick=1 avgWait=0 csControlWaits=1 emptyMaps=7 staleGroup=7/23/5 duoGroupMode=1 partyOneMatch=1 room=7/23/3');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

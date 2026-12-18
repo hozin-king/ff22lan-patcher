@@ -94,7 +94,10 @@ function pushToCaller(ctx, protocol, cmd, typeName, obj, step = 0) {
 
 /** Delay before a dummy captain auto-starts, so the client renders the
  *  ready state first. FF22_DUMMY_START_DELAY_MS=0 makes it immediate. */
-function startDelayMs() {
+function startDelayMs(group) {
+  // Training is instant-entry even with a dummy captain: no cosmetic
+  // ready-state delay before the handoff.
+  if (group && matchmaker.isTrainingMode(matchmaker.normalizeMode(modeFromGroup(group, null)))) return 0;
   const base = Number(process.env.FF22_DUMMY_START_DELAY_MS);
   if (!Number.isFinite(base) || base < 0) return 800;
   return Math.min(10000, base);
@@ -215,13 +218,15 @@ async function startGroupMatch(group, ctx) {
         matchmaker.sanitizeMapIds(m.available_maps));
     }
   }
-  await matchmaker.enqueueParty(accounts, modeFromGroup(group, ctx), group.id, availableByAccount);
+  const mode = matchmaker.normalizeMode(modeFromGroup(group, ctx));
+  await matchmaker.enqueueParty(accounts, mode, group.id, availableByAccount);
+  const avgWait = matchmaker.isTrainingMode(mode) ? 0 : 15;
   groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
-    group_info: info, avg_wait_time_sec: 15
+    group_info: info, avg_wait_time_sec: avgWait
   });
   groups.broadcast(group, null, EMatchmaking.START_NTF, 'tcp.MatchmakingStartNtf', {
-    map_ids: info.map_ids, game_mode: info.game_mode, difficulty: info.difficulty,
-    match_mode: info.match_mode, avg_wait_time_sec: 15
+    map_ids: mode.map_ids, game_mode: mode.game_mode, difficulty: mode.difficulty,
+    match_mode: mode.match_mode, avg_wait_time_sec: avgWait
   }, EProtocol.MATCHMAKING);
   ctx.logger.info(`[dummy] auto-start group=${group.id} captain=dummy players=[${accounts.map((a) => a.uid).join(',')}]`);
   return true;
@@ -275,7 +280,7 @@ async function maybeAutoStart(group, ctx) {
       autoStarting.delete(groupId);
     }
   };
-  const delay = startDelayMs();
+  const delay = startDelayMs(group);
   if (delay > 0) {
     const t = setTimeout(run, delay);
     if (t.unref) t.unref();
@@ -677,12 +682,13 @@ const matchmakingGroupStartHandler = {
       if (group && hasDummyMember(group)) {
         if (Number(group.state) === groups.STATE_MATCHMAKING && await anyRealQueued(group)) {
           // Already matching: answer the START_NTF without re-enqueueing.
+          const queuedMode = matchmaker.normalizeMode(modeFromGroup(group, ctx));
           return {
-            map_ids: Array.isArray(group.map_ids) && group.map_ids.length ? group.map_ids : [1],
-            game_mode: group.game_mode || 1,
-            difficulty: group.difficulty || 0,
-            match_mode: group.match_mode || 1,
-            avg_wait_time_sec: 15
+            map_ids: queuedMode.map_ids,
+            game_mode: queuedMode.game_mode,
+            difficulty: queuedMode.difficulty,
+            match_mode: queuedMode.match_mode,
+            avg_wait_time_sec: matchmaker.isTrainingMode(queuedMode) ? 0 : 15
           };
         }
         const { group: healed } = await healDummyReady(group, ctx, true);

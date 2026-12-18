@@ -89,19 +89,23 @@ public final class ServerPackage {
     /** Generasi cache sesudah delta-v1; delta kumulatif juga berlaku padanya. */
     public static final String ALT_BASE_MANIFEST_SHA256 =
             "ee70f27e72d8db4f08ec0a921d6662fb753cd5211ef2a983149fe5f5aa5fae79";
+    /** Generasi cache sesudah delta-v2; delta kumulatif juga berlaku padanya. */
+    public static final String ALT2_BASE_MANIFEST_SHA256 =
+            "71e7ceacd1c5ac483b119e58a3900514e072bd6d449fcb1e56fbb5f206a1b042";
     /** Manifest hasil akhir yang harus dipakai patch. */
     public static final String TARGET_MANIFEST_SHA256 =
-            "71e7ceacd1c5ac483b119e58a3900514e072bd6d449fcb1e56fbb5f206a1b042";
+            "83c07aa62f8951acddc4d3e483d17a566d00e4bc01a32067c97f19c7c58bf948";
 
-    // --- Paket delta kecil (tag delta-v2, kumulatif dari basis server-v3) ---
-    // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v2
-    // --also-base <target delta-v1> (41 berkas overlay; terbitkan SEBELUM patcher).
+    // --- Paket delta kecil (tag delta-v3, kumulatif dari basis server-v3) ---
+    // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v3
+    // --also-base <target delta-v1> --also-base <target delta-v2>
+    // (41 berkas overlay; terbitkan SEBELUM patcher).
     public static final String DELTA_DOWNLOAD_URL =
             "https://github.com/hozin-king/ff22lan-patcher/releases/download/"
-                    + "delta-v2/ff22server-delta.zip";
-    public static final long DELTA_EXPECTED_SIZE = 152668L;
+                    + "delta-v3/ff22server-delta.zip";
+    public static final long DELTA_EXPECTED_SIZE = 153160L;
     public static final String DELTA_EXPECTED_SHA256 =
-            "32895ee3b03c6f5557a7cc81004966bd20553141bfd549c8b9ac0e9754e4efcb";
+            "edde889a9dfb9b3232d3ad32b224df69fd0c1f60b8e90ea2a68400dbf90a8f4c";
     /**
      * True hanya bila server generasi basis tidak kompatibel dengan
      * patcher ini (mis. protokol berubah): delta gagal = Patch berhenti
@@ -129,7 +133,7 @@ public final class ServerPackage {
         String fullSha256;
         String fullManifestSha256;
         String baseManifestSha256;
-        String altBaseManifestSha256;
+        String[] altBaseManifestSha256;
         String targetManifestSha256;
         String deltaUrl;
         long deltaSize;
@@ -148,7 +152,8 @@ public final class ServerPackage {
         c.fullSha256 = EXPECTED_SHA256;
         c.fullManifestSha256 = FULL_MANIFEST_SHA256;
         c.baseManifestSha256 = BASE_MANIFEST_SHA256;
-        c.altBaseManifestSha256 = ALT_BASE_MANIFEST_SHA256;
+        c.altBaseManifestSha256 = new String[] {
+                ALT_BASE_MANIFEST_SHA256, ALT2_BASE_MANIFEST_SHA256 };
         c.targetManifestSha256 = TARGET_MANIFEST_SHA256;
         c.deltaUrl = DELTA_DOWNLOAD_URL;
         c.deltaSize = DELTA_EXPECTED_SIZE;
@@ -191,9 +196,7 @@ public final class ServerPackage {
             log(listener, "Cache server lengkap rusak (isi tidak cocok "
                     + "manifest), unduh ulang paket full.");
         } else if (info != null && cfg.hasDelta()
-                && (cfg.baseManifestSha256.equals(info.manifestSha256)
-                    || (cfg.altBaseManifestSha256 != null
-                        && cfg.altBaseManifestSha256.equals(info.manifestSha256)))) {
+                && isDeltaBase(cfg, info.manifestSha256)) {
             // Isi cache basis diverifikasi saat delta diterapkan
             // (hash tiap berkas); verifikasi terpisah hanya bila delta
             // gagal dan cache lama mau dipakai sebagai cadangan.
@@ -214,6 +217,16 @@ public final class ServerPackage {
      * Bila unduhan/verifikasi gagal, cache lama (bila ada) tidak
      * disentuh dan pesan menyebut penyebabnya.
      */
+    private static boolean isDeltaBase(Config cfg, String manifestSha256) {
+        if (cfg.baseManifestSha256.equals(manifestSha256)) return true;
+        if (cfg.altBaseManifestSha256 != null) {
+            for (String alt : cfg.altBaseManifestSha256) {
+                if (alt != null && alt.equals(manifestSha256)) return true;
+            }
+        }
+        return false;
+    }
+
     private static File downloadFullThenDelta(File cacheDir, File cached,
             Config cfg, Listener listener) throws IOException {
         File part = new File(cacheDir, FILE_NAME + ".part");

@@ -235,7 +235,7 @@ const startHandler = {
       // write lands, or a fast cancel hdel could run first and the
       // enqueue hset would resurrect the cancelled queue.
       await matchmaker.enqueueParty(accounts, mode, group.id, availableByAccount);
-      const avgWait = matchmaker.isTrainingMode(mode) ? 1 : 15;
+      const avgWait = matchmaker.isTrainingMode(mode) ? 0 : 15;
       groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
         group_info: info,
         avg_wait_time_sec: avgWait

@@ -79,7 +79,7 @@ async function handler(reqObj, ctx) {
     match_mode: mode.match_mode,
     // Training forms on the next tick; don't tell the client to expect
     // a 15s search it would cancel out of.
-    avg_wait_time_sec: matchmaker.isTrainingMode(mode) ? 1 : 15
+    avg_wait_time_sec: matchmaker.isTrainingMode(mode) ? 0 : 15
   };
 }
 

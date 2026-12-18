@@ -92,6 +92,11 @@
  * whose draws could not satisfy each other never merge into one
  * match, while [1,2] and [2,1] (same candidates) still do.
  *
+ * OVERLAY (Training instant handoff): enqueueing Training kicks the
+ * matchmaker immediately instead of waiting for the next 1s poll, and
+ * start replies report avg_wait_time_sec=0. The queue/tick path remains
+ * the fallback for hosted replicas that are not the leader.
+ *
  * OVERLAY (ready/cancel cycle repair): enqueue/enqueueParty/cancel/
  * cancelMany return promises and start/stop handlers await them — as
  * fire-and-forget writes, a cancel hdel could land after a re-ready
@@ -382,6 +387,7 @@ function enqueue(account, _gateway, rawMode, partyId = 0) {
   if (!bus || !accountId) return Promise.resolve();
   const mode = normalizeMode(rawMode);
   const done = enqueueOne(bus, account, mode, partyId, 1)
+    .then(() => { if (isTrainingMode(mode)) kickTick(); })
     .catch((e) => logger.warn(`[mm] enqueue uid=${accountId}: ${e.message}`));
   logger.info(`[mm] enqueue uid=${accountId} mode=${modeKey(mode)} maps=[${mode.map_ids.join(',')}] available=[${mode.available_maps.join(',')}] host=${mode.host || '-'}${partyId ? ` party=${partyId}` : ''}`);
   return done;
@@ -427,7 +433,7 @@ function enqueueParty(accounts, rawMode, partyId, availableByAccount) {
       .catch((e) => logger.warn(`[mm] enqueueParty uid=${accountId}: ${e.message}`)));
   }
   logger.info(`[mm] enqueueParty party=${pid} players=[${ids.join(',')}] mode=${modeKey(mode)} maps=[${mode.map_ids.join(',')}] available=[${mode.available_maps.join(',')}] host=${mode.host || '-'}`);
-  return Promise.all(writes);
+  return Promise.all(writes).then(() => { if (isTrainingMode(mode)) kickTick(); });
 }
 
 function cancel(accountId) {
@@ -559,6 +565,8 @@ function buildPrepareToken(account, matchId, team = 0, rawMode = null) {
 let timer = null;       // form-loop timer (runs only while we hold the lease)
 let leaseTimer = null;  // leadership loop (acquire/renew the lease)
 let ticking = false;
+let kickTimer = null;
+let kickPending = false;
 let isLeader = false;
 let leaseToken = null;  // this replica's unique lease token (proves ownership on renew/release)
 
@@ -601,6 +609,21 @@ async function leadership() {
   }
 }
 
+// Training must not sit in the queue until the next poll. In the
+// embedded build gateway + matchmaker share this process, so an
+// enqueue can wake the leader at once; hosted non-leader replicas
+// simply fall through to their normal tick.
+function kickTick() {
+  if (!isLeader) return;
+  if (ticking) { kickPending = true; return; }
+  if (kickTimer) return;
+  kickTimer = setTimeout(() => {
+    kickTimer = null;
+    tick().catch((e) => logger.error(`[mm] kick tick: ${e.message}`));
+  }, 0);
+  if (kickTimer.unref) kickTimer.unref();
+}
+
 async function tick() {
   if (!isLeader) return; // only the lease holder forms matches (no split-brain)
   if (ticking) return; // never overlap — a slow tick must not let the next re-form the same players
@@ -639,6 +662,7 @@ async function tick() {
     }
   } finally {
     ticking = false;
+    if (kickPending) { kickPending = false; kickTick(); }
   }
 }
 
@@ -795,6 +819,7 @@ module.exports = {
   queueSize,
   startService,
   stopService,
+  kickTick,
   buildPrepareToken,
   accountSnapshot,
   accountFromSnapshot: accountFromLoadoutSnapshot,
