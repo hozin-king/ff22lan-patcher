@@ -28,6 +28,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,6 +41,7 @@ import java.util.concurrent.Executors;
 
 import id.hozinking.ff22lanpatcher.core.AtomicOutputCommitter;
 import id.hozinking.ff22lanpatcher.core.PatcherCore;
+import id.hozinking.ff22lanpatcher.core.ServerPackage;
 
 /**
  * UI Universal Patcher yang sederhana: pilih APK, tekan Patch. Sesudah
@@ -114,6 +116,8 @@ public class MainActivity extends Activity {
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Pilih APK FF22LAN 1.70.0, lalu tekan Patch. "
+                + "Server lengkap (15 MB) diunduh sekali dari GitHub lalu "
+                + "disimpan; patch berikutnya tanpa unduh. "
                 + "Uninstall APK lama sebelum memasang hasil patch.");
         subtitle.setPadding(0, dp(4), 0, dp(12));
         root.addView(subtitle);
@@ -478,8 +482,11 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 try {
+                    File serverPackage = ServerPackage.ensureCached(
+                            new File(getFilesDir(), "server-cache"),
+                            serverListener());
                     String where = runPatchWithFallback(
-                            in, difficulty, treeUri, treeLabel);
+                            in, difficulty, treeUri, treeLabel, serverPackage);
                     setBusyUi(false, "Selesai: " + where
                             + " — uninstall APK lama, lalu pasang hasil ini.");
                     toastUi("Patch selesai");
@@ -515,10 +522,10 @@ public class MainActivity extends Activity {
      * @return lokasi hasil untuk ditampilkan ke pengguna
      */
     private String runPatchWithFallback(Uri in, String difficulty,
-            Uri treeUri, String treeLabel) throws Exception {
+            Uri treeUri, String treeLabel, File serverPackage) throws Exception {
         if (treeUri != null) {
             try {
-                return runPatch(new SafTarget(treeUri, treeLabel), in, difficulty);
+                return runPatch(new SafTarget(treeUri, treeLabel), in, difficulty, serverPackage);
             } catch (OutputUnavailable e) {
                 throw new IOException("Folder pilihan \"" + treeLabel
                         + "\" tidak bisa dipakai: " + messageOf(e)
@@ -528,7 +535,7 @@ public class MainActivity extends Activity {
         }
         if (Build.VERSION.SDK_INT >= 29) {
             try {
-                return runPatch(new MediaStoreTarget(), in, difficulty);
+                return runPatch(new MediaStoreTarget(), in, difficulty, serverPackage);
             } catch (OutputUnavailable e) {
                 appendLogUi("Folder Download/UniversalPatcher tidak bisa dipakai ("
                         + messageOf(e) + "). Otomatis memakai folder aplikasi.");
@@ -536,7 +543,7 @@ public class MainActivity extends Activity {
         } else {
             appendLogUi("Android versi lama: hasil ditulis ke folder aplikasi.");
         }
-        return runPatch(new FileTarget(), in, difficulty);
+        return runPatch(new FileTarget(), in, difficulty, serverPackage);
     }
 
     /** Kegagalan menyiapkan output sebelum patch dimulai (boleh fallback). */
@@ -546,7 +553,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String runPatch(OutputTarget target, Uri in, String difficulty)
+    private String runPatch(OutputTarget target, Uri in, String difficulty,
+            File serverPackage)
             throws Exception {
         Uri temporary = null;
         boolean patchStarted = false;
@@ -565,7 +573,7 @@ public class MainActivity extends Activity {
                             return target.openTemporary(temporaryOutput);
                         }
                     },
-                    new AndroidPatchAssets(),
+                    new AndroidPatchAssets(serverPackage),
                     getCacheDir(),
                     listener(),
                     optionsWithDifficulty(difficulty));
@@ -1246,6 +1254,21 @@ public class MainActivity extends Activity {
         return options;
     }
 
+    private ServerPackage.Listener serverListener() {
+        final PatcherCore.Listener base = listener();
+        return new ServerPackage.Listener() {
+            @Override
+            public void onProgress(int percent, String message) {
+                base.onProgress(percent, message);
+            }
+
+            @Override
+            public void onLog(String message) {
+                base.onLog(message);
+            }
+        };
+    }
+
     private PatcherCore.Listener listener() {
         return new PatcherCore.Listener() {
             @Override
@@ -1273,6 +1296,11 @@ public class MainActivity extends Activity {
     /** Aset patch dari assets/patch/ di dalam APK patcher ini. */
     private final class AndroidPatchAssets implements PatcherCore.PatchAssets {
         private final AssetManager assets = getAssets();
+        private final File serverPackage;
+
+        AndroidPatchAssets(File serverPackage) {
+            this.serverPackage = serverPackage;
+        }
 
         @Override
         public InputStream openClasses3Dex() throws IOException {
@@ -1283,6 +1311,11 @@ public class MainActivity extends Activity {
         public List<String> listOverlay() throws IOException {
             List<String> out = new ArrayList<String>();
             collect("patch/ff22patch", "", out);
+            // Server lengkap hasil unduhan/cache masuk sebagai berkas
+            // overlay yang sama seperti saat masih tertanam.
+            if (!out.contains(ServerPackage.FILE_NAME)) {
+                out.add(ServerPackage.FILE_NAME);
+            }
             Collections.sort(out);
             return out;
         }
@@ -1307,6 +1340,9 @@ public class MainActivity extends Activity {
 
         @Override
         public InputStream openOverlay(String relativeName) throws IOException {
+            if (ServerPackage.FILE_NAME.equals(relativeName)) {
+                return new FileInputStream(serverPackage);
+            }
             return assets.open("patch/ff22patch/" + relativeName);
         }
 

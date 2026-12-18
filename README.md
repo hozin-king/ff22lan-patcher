@@ -11,6 +11,11 @@ dan cara menambah modul: [docs/MODULE_FORMAT.md](docs/MODULE_FORMAT.md).
 Pilih APK asli di perangkat, patcher menyisipkan patch dan menghasilkan APK
 terpatch siap pasang — tanpa unduh ulang game besar, tanpa unggah APK ke mana pun.
 
+Patcher-nya kecil: server lengkap (15 MB) tidak tertanam, melainkan
+diunduh sekali dari aset rilis GitHub tag `server-v1`, diverifikasi
+SHA-256, lalu disimpan sebagai cache di aplikasi (patch berikutnya
+tanpa unduh). Lihat [server-full/README.md](server-full/README.md).
+
 ## Fitur patch
 
 - Auto-login offline: tanpa layar username/password, profil lokal dibuat/dimuat otomatis.

@@ -23,24 +23,14 @@ if [ -f "$ROOT/classes3-patched.dex" ]; then
     echo "classes3.dex <- classes3-patched.dex"
 fi
 if [ -d "$ROOT/server-patch/src" ]; then
-    # Server lengkap (bawaan + semua perbaikan) ikut di patcher; arsipnya
-    # dipertahankan melewati regenerasi overlay di bawah.
-    FULL_ZIP=""
-    if [ -f "$ROOT/server-full/ff22server-full.zip" ]; then
-        FULL_ZIP="$ROOT/server-full/ff22server-full.zip"
-    elif [ -f "$APP_SRC/assets/patch/ff22patch/ff22server-full.zip" ]; then
-        cp "$APP_SRC/assets/patch/ff22patch/ff22server-full.zip" "$BUILD/ff22server-full.zip"
-        FULL_ZIP="$BUILD/ff22server-full.zip"
-    fi
+    # Server lengkap TIDAK tertanam lagi: patcher mengunduhnya sekali
+    # dari aset rilis GitHub (tag server-v1, lihat ServerPackage.java),
+    # memverifikasi SHA-256, lalu cache. Patcher tetap kecil.
     rm -rf "$APP_SRC/assets/patch/ff22patch"
     mkdir -p "$APP_SRC/assets/patch/ff22patch"
     cp -r "$ROOT/server-patch/src/." "$APP_SRC/assets/patch/ff22patch/"
-    if [ -n "$FULL_ZIP" ]; then
-        cp "$FULL_ZIP" "$APP_SRC/assets/patch/ff22patch/ff22server-full.zip"
-        echo "server lengkap: ff22server-full.zip ($(stat -c%s "$FULL_ZIP") byte)"
-    else
-        echo "PERINGATAN: ff22server-full.zip tidak ada, patcher hanya overlay" >&2
-    fi
+    rm -f "$APP_SRC/assets/patch/ff22patch/ff22server-full.zip"
+    echo "server lengkap: unduh terpisah dari GitHub (tidak tertanam)"
     python3 - "$APP_SRC/assets/patch/ff22patch" <<'PYEOF'
 import hashlib, os, sys
 base = sys.argv[1]
@@ -84,8 +74,8 @@ echo "== aapt2 link (manifest + resources + assets) =="
     "$BUILD/res.zip" \
     --min-sdk-version 26 \
     --target-sdk-version 34 \
-    --version-code 7 \
-    --version-name 2.6.0
+    --version-code 8 \
+    --version-name 2.7.0
 
 echo "== masukkan classes.dex =="
 python3 - "$BUILD/patcher-unsigned.apk" "$BUILD/dex/classes.dex" <<'PY'
