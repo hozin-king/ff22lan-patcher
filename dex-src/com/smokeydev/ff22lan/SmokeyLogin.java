@@ -70,19 +70,13 @@ public final class SmokeyLogin {
     }
 
     private static void open(Activity activity) throws Exception {
+        // Auto-login senyap: tanpa dialog/loading apa pun di layar.
         LocalProfile localProfile = new LocalProfile(activity);
         Dialog dialog = new Dialog(activity, 0x103022f);
-        android.widget.TextView label = new android.widget.TextView(activity);
-        label.setText("Masuk offline...");
-        label.setTextSize(20f);
-        label.setGravity(android.view.Gravity.CENTER);
         WebView webView = new WebView(activity);
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setBlockNetworkLoads(true);
         Form form = new Form(activity, dialog, webView, localProfile);
-        dialog.setContentView(label);
-        dialog.setOnDismissListener(d -> { showing.set(false); });
-        dialog.show();
         form.submit("hozinking", "offline123");
     }
 
@@ -177,10 +171,10 @@ public final class SmokeyLogin {
 
         /* JADX INFO: renamed from: lambda$submit$1$com-smokeydev-ff22lan-SmokeyLogin$Form, reason: not valid java name */
         /* synthetic */ void m3lambda$submit$1$comsmokeydevff22lanSmokeyLogin$Form(JSONObject jSONObject) {
-            if (this.dialog.isShowing()) {
+            {
                 try {
                     Class.forName("com.unity3d.player.UnityPlayer").getMethod("UnitySendMessage", String.class, String.class, String.class).invoke(null, "GarenaMSDK", "OnLogin", jSONObject.toString());
-                    this.dialog.dismiss();
+                    showing.set(false);
                     Log.i(SmokeyLogin.TAG, "Offline profile handed to game");
                     SmokeyLogin.startSync(this.profile);
                 } catch (ReflectiveOperationException e) {
@@ -201,9 +195,8 @@ public final class SmokeyLogin {
 
         /* JADX INFO: renamed from: lambda$report$0$com-smokeydev-ff22lan-SmokeyLogin$Form, reason: not valid java name */
         /* synthetic */ void m1lambda$report$0$comsmokeydevff22lanSmokeyLogin$Form(String str) {
-            if (this.dialog.isShowing()) {
-                this.page.evaluateJavascript("finishLogin(" + JSONObject.quote(str) + ")", null);
-            }
+            showing.set(false);
+            Toast.makeText(this.activity, str, Toast.LENGTH_LONG).show();
         }
     }
 

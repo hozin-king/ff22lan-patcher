@@ -1,0 +1,166 @@
+package com.smokeydev.ff22lan;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.res.AssetFileDescriptor;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Toast;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+
+/**
+ * Launcher: menyiapkan OBB lalu membuka game.
+ * Tanpa layar loading: hanya layar hitam kosong selagi OBB disalin
+ * (pertama kali) — tidak ada teks, progress bar, atau splash.
+ */
+public final class FF22PrepActivity extends Activity {
+    private static final String GAME_ACTIVITY = "com.dts.freefireth.FFMainActivity";
+    private static final String TAG = "FF22Prep";
+    private String obbName;
+
+    @Override
+    protected void onCreate(Bundle bundle) {
+        super.onCreate(bundle);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        View blank = new View(this);
+        blank.setBackgroundColor(0xFF000000);
+        setContentView(blank);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                prepare();
+            }
+        }, "ff22-prep").start();
+    }
+
+    private String getObbName() {
+        if (this.obbName != null) {
+            return this.obbName;
+        }
+        int versionCode;
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            versionCode = Build.VERSION.SDK_INT >= 28
+                    ? (int) info.getLongVersionCode() : info.versionCode;
+        } catch (Throwable th) {
+            versionCode = 2019114971;
+        }
+        this.obbName = "main." + versionCode + "." + getPackageName() + ".obb";
+        return this.obbName;
+    }
+
+    private File obbDir() {
+        File dir = getObbDir();
+        if (dir == null) {
+            return new File(Environment.getExternalStorageDirectory(),
+                    "Android/obb/" + getPackageName());
+        }
+        return dir;
+    }
+
+    private long assetSize() {
+        try {
+            AssetFileDescriptor fd = getAssets().openFd("obb.bin");
+            try {
+                return fd.getLength();
+            } finally {
+                fd.close();
+            }
+        } catch (IOException e) {
+            return -1L;
+        }
+    }
+
+    private void prepare() {
+        try {
+            File dir = obbDir();
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                File alt = new File(Environment.getExternalStorageDirectory(),
+                        "Android/obb/" + getPackageName());
+                alt.mkdirs();
+                if (alt.isDirectory()) {
+                    dir = alt;
+                }
+            }
+            File target = new File(dir, getObbName());
+            long need = assetSize();
+            long updated;
+            try {
+                updated = getPackageManager()
+                        .getPackageInfo(getPackageName(), 0).lastUpdateTime;
+            } catch (Throwable th) {
+                updated = 0;
+            }
+            Log.i(TAG, "obb target " + target + " need=" + need
+                    + " have=" + target.length());
+            if (need > 0 && (target.length() != need
+                    || target.lastModified() < updated)) {
+                copyObb(dir, target, need);
+            } else if (need <= 0) {
+                Log.w(TAG, "no obb.bin asset in this build");
+            }
+        } catch (Throwable th) {
+            Log.e(TAG, "prepare failed", th);
+        }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                launchGame();
+            }
+        });
+    }
+
+    private void copyObb(File dir, File target, long size) throws IOException {
+        dir.mkdirs();
+        File part = new File(dir, getObbName() + ".part");
+        InputStream in = getAssets().open("obb.bin");
+        try {
+            FileOutputStream out = new FileOutputStream(part);
+            try {
+                byte[] buf = new byte[1048576];
+                int read;
+                while ((read = in.read(buf)) > 0) {
+                    out.write(buf, 0, read);
+                }
+                out.flush();
+                out.getFD().sync();
+            } finally {
+                out.close();
+            }
+        } finally {
+            in.close();
+        }
+        if (part.length() != size) {
+            throw new IOException("short copy: " + part.length() + " of " + size);
+        }
+        if (target.exists() && !target.delete()) {
+            throw new IOException("cannot replace " + target);
+        }
+        if (!part.renameTo(target)) {
+            throw new IOException("cannot rename to " + target);
+        }
+        Log.i(TAG, "obb ready " + target + " " + target.length());
+    }
+
+    private void launchGame() {
+        try {
+            Intent intent = new Intent();
+            intent.setClassName(this, GAME_ACTIVITY);
+            intent.addFlags(65536);
+            startActivity(intent);
+            finish();
+        } catch (Throwable th) {
+            Log.e(TAG, "cannot start game activity", th);
+            Toast.makeText(this, "Cannot start the game: " + th.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+}
