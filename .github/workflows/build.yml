@@ -10,12 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Sync v2.14.0 source tar if present
+      - name: Sync v2.15.0 source tar if present
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euxo pipefail
-          asset_id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.draft and .tag_name=="bootstrap-v2.14.0") | .assets[] | select(.name=="ff22lan-patcher-repo.tar.gz") | .id][0]')
+          asset_id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.draft and .tag_name=="bootstrap-v2.15.0") | .assets[] | select(.name=="ff22lan-patcher-repo.tar.gz") | .id][0]')
           if [ -z "$asset_id" ] || [ "$asset_id" = "null" ]; then echo "No bootstrap draft, skipping source sync"; exit 0; fi
           gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > /tmp/source.tar.gz
           ls -l /tmp/source.tar.gz
@@ -29,7 +29,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git status --short
-          if git diff --cached --quiet; then echo "No source changes"; else git commit -m "Update source to v2.14.0" && git push; fi
+          if git diff --cached --quiet; then echo "No source changes"; else git commit -m "Update source to v2.15.0" && git push; fi
+          gh release delete bootstrap-v2.15.0 --yes || true
           gh release delete bootstrap-v2.14.0 --yes || true
           gh release delete bootstrap-v2.13.0 --yes || true
           gh release delete bootstrap-v2.12.0 --yes || true
@@ -66,9 +67,9 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.14.${{ github.run_number }}
-          name: Universal Patcher v2.14.${{ github.run_number }}
+          tag_name: v2.15.${{ github.run_number }}
+          name: Universal Patcher v2.15.${{ github.run_number }}
           files: ff22lan-patcher.apk
           body: |
-            Universal Patcher v2.14 — FF22 LAN patcher modular (CS, Evo, Redeem, Ranked, Training, Bot, Server).
-            Aset server full tersedia di rilis server-v3 (ff22server-full.zip), delta di rilis delta-v2 (ff22server-delta.zip).
+            Universal Patcher v2.15 — FF22 LAN patcher modular (CS, Evo, Redeem, Ranked, Training, Bot, Server).
+            Aset server full tersedia di rilis server-v3 (ff22server-full.zip), delta di rilis delta-v3 (ff22server-delta.zip).
