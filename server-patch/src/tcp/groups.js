@@ -442,7 +442,14 @@ async function change(captainId, req, present) {
   return withGroupLock(bus, groupId, async () => {
     const group = await loadGroup(bus, groupId);
     if (!group || !group.members.length) throw new GroupError(EGroupErr.NOGROUP);
-    if (Number(group.members[0].account_id) !== captainId) throw new GroupError(EGroupErr.NOTGROUPCAPTAIN);
+    const isCaptain = Number(group.members[0].account_id) === captainId;
+    // Dummy-captain groups: the dummy cannot press mode cards, so a real
+    // member's mode selection must apply or auto-start queues the stale
+    // BR record the group was born with (CS Ranked -> BR Bermuda).
+    const dummyCaptainModeChange = !isCaptain && group.ff22_dummy
+      && group.members.some((m) => Number(m.account_id) === captainId)
+      && (req.game_mode || req.match_mode || (Array.isArray(req.map_ids) && req.map_ids.length));
+    if (!isCaptain && !dummyCaptainModeChange) throw new GroupError(EGroupErr.NOTGROUPCAPTAIN);
     if (has('auto_group')) group.auto_group = !!req.auto_group;
     if (has('group_mode')) {
       if (group.members.length > capacityForMode(req.group_mode)) throw new GroupError(EGroupErr.INVALIDGROUPMODE);
@@ -452,6 +459,11 @@ async function change(captainId, req, present) {
     if (Array.isArray(req.map_ids) && req.map_ids.length) group.map_ids = req.map_ids.map(Number);
     if (has('difficulty')) group.difficulty = Number(req.difficulty);
     if (req.match_mode) group.match_mode = Number(req.match_mode);
+    // Canonical CS Ranked triple in the stored record itself.
+    if (Number(group.match_mode) === 6) {
+      group.game_mode = 15;
+      group.map_ids = [1];
+    }
     if (has('required_rank')) group.required_rank = Number(req.required_rank);
     if (has('group_tag')) group.group_tag = req.group_tag;
     await saveGroup(bus, group);

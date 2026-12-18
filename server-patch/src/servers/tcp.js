@@ -36,10 +36,10 @@ function listenWithFallback(server, port, host, label, onListening) {
         tryListen('0.0.0.0');
         return;
       }
-      if (err && err.code === 'EADDRINUSE' && attempt < maxRetries) {
+      if (err && err.code === 'EADDRINUSE') {
         attempt += 1;
         if (attempt === 1 || attempt % 10 === 0) {
-          logger.warn(`[tcp] ${label} bind ${bindHost}:${port} in use; retry ${attempt}/${maxRetries} in ${retryMs}ms (previous instance still holding the port?)`);
+          logger.warn(`[tcp] ${label} bind ${bindHost}:${port} in use; muat ulang #${attempt} in ${retryMs}ms (previous instance still holding the port?)`);
         }
         const t = setTimeout(() => tryListen(bindHost), retryMs);
         if (t.unref) t.unref();
@@ -80,14 +80,4 @@ if (process.env.FF22_CHAT_LISTEN !== '0' && chatPort && chatPort !== config.port
   });
 }
 
-function shutdown(signal) {
-  logger.info(`[tcp] received ${signal}. Shutting down gracefully.`);
-  if (chatServer) { try { chatServer.close(); } catch (e) { /* ignore */ } }
-  server.close(() => {
-    logger.info('[tcp] shutdown complete.');
-    process.exit(0);
-  });
-  setTimeout(() => process.exit(0), 1000).unref();
-}
-process.on('SIGINT', () => shutdown('SIGINT'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));
+// Anti-crash embedded: SIGTERM/SIGINT tidak mematikan proses game.

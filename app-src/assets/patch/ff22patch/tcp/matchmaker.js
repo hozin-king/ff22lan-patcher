@@ -222,6 +222,11 @@ function normalizeMode(mode) {
   const m = { ...(mode || {}) };
   const isTraining = Number(m.game_mode) === TRAINING_GAME_MODE
     || Number(m.match_mode) === TRAINING_MATCH_MODE;
+  // CS Ranked only exists as map 1 + game_mode 15 + match_mode 6.
+  // A partial/stale triple (BR record + match_mode 6, or CS card with
+  // game_mode defaulted to 1) must never reach the match server as
+  // BR Bermuda with a CS Ranked UI (HP0/EP999 on device).
+  const isCsRanked = Number(m.match_mode) === 6;
   m.map_ids = sanitizeMapIds(m.map_ids);
   if (!m.map_ids.length && Number(m.map_id) > 0) m.map_ids = [Number(m.map_id)];
   m.available_maps = sanitizeMapIds(m.available_maps);
@@ -230,6 +235,11 @@ function normalizeMode(mode) {
     m.map_ids = [TRAINING_MAP];
     m.game_mode = TRAINING_GAME_MODE;
     if (Number(m.match_mode) !== ROOM_MATCH_MODE) m.match_mode = TRAINING_MATCH_MODE;
+  } else if (isCsRanked) {
+    m.map_id = BERMUDA_MAP;
+    m.map_ids = [BERMUDA_MAP];
+    m.game_mode = 15;
+    m.match_mode = 6;
   } else {
     if (!m.map_ids.length) m.map_ids = [BERMUDA_MAP];
     // An explicit map_id is the already-drawn (or fallback, or room)

@@ -242,9 +242,11 @@ public final class ServerBootstrap {
 
     private static void signalPid(int pid, String signal) {
         try {
-            Runtime.getRuntime().exec(
-                    new String[]{"/system/bin/kill", signal, String.valueOf(pid)})
-                    .waitFor();
+            Process kill = Runtime.getRuntime().exec(
+                    new String[]{"/system/bin/kill", signal, String.valueOf(pid)});
+            if (!kill.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                kill.destroyForcibly();
+            }
         } catch (Throwable th) {
             Log.w(TAG, "kill " + signal + " pid=" + pid + " gagal: "
                     + th.getMessage());
@@ -625,13 +627,18 @@ public final class ServerBootstrap {
                 }
             }
             Log.i(TAG, "matchserver restart dalam " + backoffMs + " ms");
-            try {
-                Thread.sleep(backoffMs);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                Log.w(TAG, "supervisor matchserver terinterupsi, berhenti");
-                return;
+            // Anti-crash: tidur terpotong, cek stop/takeover, lalu bunuh
+            // pemegang port lama sebelum muat ulang berikutnya.
+            long slept = 0;
+            while (slept < backoffMs) {
+                try { Thread.sleep(Math.min(250, backoffMs - slept)); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                slept += 250;
+                if (pid > 0 && stopRequestedFor(context, pid)) return;
+                int pf = readPidFile(context);
+                if (pf > 0 && pf != pid && isMatchServerPid(pf)) return;
             }
+            killPortHolder(context);
             backoffMs = Math.min(backoffMs * 2, 30000);
         }
     }
