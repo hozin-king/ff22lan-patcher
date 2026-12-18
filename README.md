@@ -26,16 +26,28 @@ terpatch siap pasang — tanpa unduh ulang game besar, tanpa unggah APK ke mana 
 - Room list ramai (8 room dummy) dan bisa dimasuki.
 - Mode dibuka: Lone Wolf (11/43) + CS-Ranked, selain BR/BR-Ranked/CS/Training.
 - Bot match memakai AI BR: Training ada musuh bergerak+menembak, mati/respawn,
-  pilihan Diam/Santai/Normal/Brutal; Clash Squad terisi 4v4 bergerak/menembak;
-  bot ranked lebih pintar (reaksi/akurasi/strafe/gloo/medkit), lebih sering
-  naik kendaraan dan rush, emote di waiting room BR.
+  pilihan Diam/Santai/Normal/Brutal; Clash Squad terisi tepat 4v4 (scoreboard
+  8 pemain, spawn sisi sendiri, tanpa friendly-fire, spectator sesudah mati,
+  ronde 2+ musuh tetap terlihat) tanpa clipping tanah/dinding arena.
+- Bot seimbang manusiawi, bukan aimbot: reaksi/akurasi/headshot/damage diturunkan,
+  skill dan gaya acak per bot (pemula/normal/pintar/brutal; rush/camp/flank),
+  bisa jump shot, dan target dekat yang jelas diprioritaskan di atas target
+  jauh yang terhalang (tidak menembak target terhalang kecuali gloo musuh).
+- Undangan lobby dummy: dummy yang diundang langsung siap, tombol mulai kapten
+  aktif; bila kapten dummy, sesudah pemain asli siap matchmaking mulai otomatis.
+- Server bawaan game + overlay perbaikan digabung lengkap saat patch
+  (47 berkas, manifest hash, fail-closed: overlay gagal = server tidak jalan,
+  bukan jalan setengah).
+- BR duo/squad: bot teammate dan manusia setim turun mengikuti pemegang
+  kendali (manusia pertama tim); tanda map/transfer leader klien belum
+  didukung server (payload-nya dibuang, format belum terbukti).
 - Download resource/CDN TIDAK diubah — tetap jalur asli game.
 
 ## Cara pakai
 
 1. Pasang `ff22lan-patcher.apk` dari Releases.
-2. Buka patcher, pilih APK FF22LAN asli, pilih folder output, pilih kesulitan Training. Hasil selalu bernama `ff22lan-patched.apk`; hasil sebelumnya di folder itu ditimpa lewat berkas sementara + cadangan sementara yang dihapus sesudah sukses, tanpa salinan bernomor.
-3. Tekan Patch, tunggu selesai.
+2. Buka patcher, pilih APK FF22LAN asli — tombol Patch langsung aktif. Kesulitan Training boleh dibiarkan Normal.
+3. Tekan Patch, tunggu selesai. Hasil otomatis `Download/UniversalPatcher/ff22lan-patched.apk` menimpa hasil lama; tombol "Folder lain (opsional)" hanya bila ingin folder lain.
 4. Copot FF22LAN lama (kunci tanda tangan berubah), pasang APK hasil patch.
 
 ## Batas jujur

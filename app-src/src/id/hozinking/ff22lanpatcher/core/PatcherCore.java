@@ -65,6 +65,11 @@ public final class PatcherCore {
                     "lib/arm64-v8a/libff22guard.so",
                     MatchServerPatches.ENTRY_NAME));
     public static final String OVERLAY_PREFIX = "assets/ff22patch/";
+    /** Nama APK hasil yang selalu tetap (ditulis atomik oleh pemanggil). */
+    public static final String OUTPUT_APK_NAME = AtomicOutputCommitter.OUTPUT_NAME;
+    /** Folder hasil default: subfolder Download, bukan root Download. */
+    public static final String OUTPUT_RELATIVE_PATH =
+            AtomicOutputCommitter.DEFAULT_RELATIVE_PATH;
     public static final String KEYSTORE_ALIAS = "ff22patch";
     /** Password keystore tertanam; memang diketahui patcher (gaya LSPatch). */
     public static final String KEYSTORE_PASSWORD = "ff22lan-patch";

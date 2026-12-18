@@ -84,41 +84,58 @@ Konstanta float rodata ter-dedup/dipakai bersama (mis. 0,48 dipakai 5
 situs termasuk `brPointBlockedExceptWall`), jadi **tidak ada byte
 rodata yang diubah**: situs instruksi ditulis ulang jadi `fmov`
 immediate atau `ldr` ke konstanta lain yang sudah ada di halaman
-rodata yang sama (0x5c7000). Encoding diverifikasi assembler NDK +
+rodata yang sama (0x5c7000). Encoding diverifikasi llvm-mc +
 disassembly ulang hasil patch.
 
-| parameter | asli | pintar (13 situs) | brutal (29 situs) |
+**Balance pintar manusiawi (18 Des 2026).** Di build final, dua situs
+difficulty/hit (0x4f871c paksa difficulty, 0x4f8768 hit diff2) direvert
+demi pemilih difficulty UI, jadi balance pintar **tidak bergantung**
+pada keduanya: ia hidup di situs independen yang berlaku di difficulty
+UI berapa pun. Bot terlalu sakit terutama headshot M4A1 karena oneTap
+(aim kepala ≤48 m, penyebut headshot dibelah dua) + reaksi 136–226 ms
++ damage roll 12–19; ketiganya dilembutkan di bawah, ditambah distribusi
+oneTap/freestyle campuran di patch perilaku.
+
+| parameter | asli | pintar (38 situs) | brutal (38 situs) |
 |---|---|---|---|
-| difficulty | env, default 1 | paksa 2 | paksa 2 |
-| peluang kena dasar | 0,48 (diff2) | 0,625 | 0,75 |
-| reaksi | 195–445 ms | ~136–226 ms | ~82–122 ms |
+| difficulty | env, default 1 | paksa 2* | paksa 2 |
+| peluang kena dasar | 0,48 (diff2) | 0,42* | 0,75 |
+| reaksi | jitter×230+Intn(170) | jitter×260+Intn(200) ≈187–558 ms† | ~82–122 ms |
+| cap peluang vs armor | 0,57 | 0,52 | 0,57 (asli) |
+| pengali hit oneTap | ×0,86 | ×0,78 | ×0,86 (asli) |
+| damage roll | 12–19 | 10–15 | 12–19 (asli) |
+| penyebut headshot | 6 / diff2 10 | 10 / diff2 14 (oneTap 5/7) | 6 / diff2 5 |
+| langkah aim | 0,25 | 0,1875 (4 situs) | 0,5 (4 situs) |
+| interval tembakan | 190 ms | 230 ms | 120 ms |
+| burst | 3–6 | 2–4 | 6–11 |
+| jeda antar-burst | 480+Intn(620) | 650+Intn(750) | asli |
+| jeda oneTap | 490+Intn(350) | 650+Intn(500) | asli |
+| reload | 2,0 dtk | 2,4 dtk | 1,0 dtk |
 | heal | HP≤55% | ≤65% | ≤75% |
 | cooldown gloo | 12–18 dtk | 8–12 dtk | 4–6 dtk |
-| strafe flip | 1,9–3,2 dtk | 1,4–2,3 dtk | 0,8–1,3 dtk (+jumper 0,7–1,1) |
+| strafe flip | 1,9–3,2 dtk | 1,4–2,3 dtk | 0,8–1,3 dtk (+freestyle 0,7–1,1) |
 | jangkauan lihat | 60/72 | 72/80 | 80/96, cap 85→110 |
-| wantsFight style4/5 | 21/24 | 26/28 | 28/31 |
-| interval tembakan | 190 ms | — | 120 ms |
-| burst | 3–6 | — | 6–11 |
-| headshot | 1/10 | — | 1/5 |
-| langkah aim | 0,25 | — | 0,5 (4 situs) |
-| radius loot | 110/48 | — | 130/64 |
-| reload | 2,0 dtk | — | 1,0 dtk |
+| wantsFight style4/5 | 21/24 | 26/30 | 28/31 |
+| radius loot | 110/48 | asli | 130/64 |
+
+\* boleh direvert integrator demi UI tanpa kehilangan balance.
+† jitter 0,72–1,38 sesudah patch perilaku; tanpa patch perilaku
+jitter asli 0,85–1,15 memberi ≈221–498 ms. Faktor armor target tetap
+mengalikan sesudahnya.
 
 Pakai: `patch_ranked_bot.py pintar|brutal <libmatchserver.so> [out.so]`.
-Byte tiap situs diverifikasi (asli atau preset lain diterima, jadi
-pintar→brutal bisa langsung; brutal→pintar menyisakan situs khusus
-brutal — untuk bersih total mulai lagi dari .so asli). Sudah-target =
-idempotent. Byte tak dikenal = tolak seluruhnya, tidak ada yang ditulis.
-Env `MATCH_BOT=1` tetap wajib; `MATCH_BR_BOT_DIFFICULTY` ditimpa patch.
+Setiap situs mendefinisikan kedua preset, jadi pintar↔brutal bersih dua
+arah dan idempotent; byte lama pintar (reaksi/hit versi sebelumnya)
+diterima untuk upgrade. Byte tak dikenal = tolak seluruhnya, tidak ada
+yang ditulis. Env `MATCH_BOT=1` tetap wajib.
 
 ## Status bukti
 
-Terverifikasi: byte asli + mnemonic per situs, encoding hasil
-(assembler NDK), disassembly ulang .so hasil patch, idempotent
-(applied=0, sha sama), ganti preset pintar→brutal identik byte dengan
-brutal langsung, penolakan binary korup (exit 1, output tidak dibuat).
-Hasil: pintar sha256 `2506c424…a2f23`, brutal `1416669d…e14e06d`.
-**Belum teruji di perangkat** — keseimbangan rasa (terutama brutal:
-peluang kena 0,75 × interval 120 ms × burst 6–11) harus dinilai di
-game; mulai dari pintar, atau env `MATCH_BR_BOT_DIFFICULTY=2` saja
-bila ingin perubahan paling aman.
+Terverifikasi statis (18 Des 2026): byte asli + mnemonic per situs,
+encoding llvm-mc, disassembly ulang situs LOS/balance/cave hasil patch,
+rantai training+CS → perilaku → pintar, idempotent byte-identik,
+pintar→brutal dan brutal→pintar bersih (identik dengan preset langsung),
+upgrade dari final lama, penolakan byte korup/terpotong (exit 1, output
+tidak dibuat), diff hanya situs/cave/style/phdr terencana.
+**Belum teruji di perangkat** — rasa balance pintar (reaksi, headshot,
+damage) dan animasi jump shot harus dinilai Kas di game.

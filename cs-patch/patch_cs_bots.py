@@ -15,10 +15,27 @@ Patch libmatchserver.so (Go arm64, simbol utuh) secara per-gerbang:
 * fallback bot statis lama ditekan bila bot CS aktif.
 * postBannerEdge me-reset HP/status/posisi/state bot ke arena baru
   dan menyiarkan NotifyRevive + PRI + equip.
-* manusia yang join terlambat menggantikan satu bot faction yang sama.
+* manusia yang join terlambat menggantikan satu bot faction yang sama,
+  hanya bila pointer sesinya unik dan total faction-nya melebihi 4;
+  CS tidak pernah fallback ke retireOneBRBot dan tidak tergantung
+  MATCH_BOT.
 * fill pasti: CS selalu spawn 7 bot (bukan 8-sesi), faction bot diisi
-  ke tim yang totalnya paling kecil -> 4 lawan 4 untuk 1 manusia,
-  retire se-faction menjaga 4v4 saat manusia lain join.
+  ke tim yang totalnya paling kecil -> 4 lawan 4 untuk 1 manusia.
+  Tim dicap 4: bot berlebih dipotong dari slice sebelum rekey.
+  count_humans mendedup pointer sesi yang sama.
+* rekey CS kecil berurutan seperti allocSlot manusia: slot =
+  ++Match.nextSlot (1 manusia -> bot slot 2..8), ent =
+  (faction<<24)|slot, repID/UID = slot+999, pl.TeamIdx (bot+0xbc) =
+  ordinal di dalam tim (0..3), bukan faction.
+* antar-ronde/awal fight: PlayerJoin -> bindPRIs ulang semua sesi
+  unik -> PRI -> equip, dalam urutan itu.
+* anti-clipping arena: Y diinterpolasi sepanjang spawnA->spawnB
+  (arena_y). brGroundY/brGroundYFrom mengembalikan Y arena;
+  brTraceWalkExceptWall hybrid (XZ+ok dari fungsi asli, Y arena);
+  brEjectFromCollider no-op posisi di CS; waypoint brFindPath
+  ditulis ulang Y-nya ke Y arena. place_bot formasi lebih kecil,
+  Y arena, field path direset. nav goal per-faction di t=0.58
+  menuju spawn lawan dengan sebaran lateral tegak lurus.
 * friendly-fire mati di CS: applyDamage menolak damage antar ent
   se-faction (penyerang != korban, faction byte ent sama & nonzero).
 * spectator CS: spectateFor versi CS mencari session/bot hidup
@@ -68,7 +85,7 @@ F = dict(
     startFight=0x51fa20, faceToward=0x52c250,
     yawByte=0x5287d0, notifyRevive=0x4d1b60, playerDead=0x4cb3c0,
     sendVarAll=0x51dc90, priPayload=0x5024f0,
-    postBannerEdge=0x520f30,
+    postBannerEdge=0x520f30, bindPRIs=0x505960,
     mapassign_fast32=0x1a840, mapdelete_fast32=0x1ac50,
     gcWriteBarrier2=0x9b690, mapaccess1_fast32=0x1a550,
 )
@@ -89,6 +106,9 @@ TRAIN_LABEL = dict(
     phase_admit_first=0x5906e8, phase_admit_later=0x590700,
     phase_takeover=0x590718, spawn_cap=0x590730,
     nav_roam=0x590840, nav_zone_goal=0x5908b0,
+    # Label nav training (target cabang TRAIN_SITES di bawah):
+    nav_ground_y=0x5907d8, nav_ground_y_from=0x5907f0,
+    nav_trace_walk=0x590808, nav_eject=0x59082c,
 )
 
 # Situs patch training: VA -> (byte asli hex, kata hasil training).
@@ -116,6 +136,9 @@ SHARED_SITES = {
     0x4eb8b0, 0x4eb8d4, 0x4ec600, 0x4ec810, 0x4f0180, 0x4f04e0,
     0x4f4b5c, 0x4f4cac, 0x4f9d74, 0x4f9e98, 0x51b204, 0x51b220,
     0x51cb8c, 0x51cba8, 0x51d74c, 0x522494, 0x5224b0,
+    # Situs nav yang kini juga diintercept CS (delegasi training
+    # dipertahankan untuk match non-CS):
+    0x4fc610, 0x4fc690, 0x4fd960, 0x4fde60,
 }
 
 
@@ -185,7 +208,12 @@ class Asm:
     def fadd(self, rd, rn, rm): self.emit(0x1E602800 | (rm << 16) | (rn << 5) | rd)
     def fsub(self, rd, rn, rm): self.emit(0x1E603800 | (rm << 16) | (rn << 5) | rd)
     def fmul(self, rd, rn, rm): self.emit(0x1E600800 | (rm << 16) | (rn << 5) | rd)
+    def fdiv(self, rd, rn, rm): self.emit(0x1E601800 | (rm << 16) | (rn << 5) | rd)
     def fneg(self, rd, rn): self.emit(0x1E614000 | (rn << 5) | rd)
+    def fsqrt(self, rd, rn): self.emit(0x1E61C000 | (rn << 5) | rd)
+    def fcmp(self, rn, rm): self.emit(0x1E602000 | (rm << 16) | (rn << 5))
+    def fcsel(self, rd, rn, rm, cond):
+        self.emit(0x1E600C00 | (rm << 16) | (cond << 12) | (rn << 5) | rd)
     def scvtf(self, rd, rn): self.emit(0x9E620000 | (rn << 5) | rd)
     def adrp(self, rd, addr):
         imm = ((addr & ~0xFFF) - (self.pc & ~0xFFF)) >> 12
@@ -392,7 +420,149 @@ def build_cave(has_training):
     a.cmpr(1, 3)
     a.b(0x4eb8dc)                         # csel -> 7+sesi; sub sesi -> 7
 
-    # ---------- roam/zone goal CS: tengah arena + sebaran kecil ----------
+    # ---------- arena_y: Y interpolasi spawnA->spawnB ----------
+    # arena_y(x0=m, d0=x, d1=z) -> d0=y. t = proyeksi XZ ke ruas
+    # spawnA(+0x148) -> spawnB(+0x160), diclamp 0..1;
+    # y = Ay + t*(By-Ay). Leaf, mengotori d2..d7/x16/x17 saja.
+    a.label('arena_y')
+    a.ldrd(2, 0, 0x148)                   # Ax
+    a.ldrd(3, 0, 0x158)                   # Az
+    a.ldrd(4, 0, 0x160)                   # Bx
+    a.ldrd(5, 0, 0x170)                   # Bz
+    a.fsub(6, 4, 2)                       # dx
+    a.fsub(7, 5, 3)                       # dz
+    a.fsub(0, 0, 2)
+    a.fmul(0, 0, 6)
+    a.fsub(1, 1, 3)
+    a.fmul(1, 1, 7)
+    a.fadd(0, 0, 1)                       # num
+    a.fmul(6, 6, 6)
+    a.fmul(7, 7, 7)
+    a.fadd(6, 6, 7)                       # den = dx*dx + dz*dz
+    a.ldrdlit(7, 'const_zero')
+    a.fcmp(6, 7)
+    a.bcond(EQ, 'arena_y_t0')
+    a.fdiv(0, 0, 6)                       # t
+    a.fcmp(0, 7)
+    a.fcsel(0, 7, 0, LT)                  # t = max(t, 0)
+    a.ldrdlit(7, 'const_one')
+    a.fcmp(0, 7)
+    a.fcsel(0, 7, 0, GT)                  # t = min(t, 1)
+    a.b('arena_y_have_t')
+    a.label('arena_y_t0')
+    a.ldrdlit(0, 'const_zero')
+    a.label('arena_y_have_t')
+    a.ldrd(2, 0, 0x150)                   # Ay
+    a.ldrd(3, 0, 0x168)                   # By
+    a.fsub(3, 3, 2)
+    a.fmul(0, 0, 3)
+    a.fadd(0, 0, 2)
+    a.ret()
+
+    # ---------- intercept nav anti-clipping CS ----------
+    # brGroundY(m, x, z, waiting) / brGroundYFrom(m, x, z, fromY,
+    # waiting): CS mengembalikan Y arena di XZ itu, bukan Y Bermuda.
+    def ground_entry(name, entry, train_name):
+        a.label(name)
+        is_cs(0, uniq(name))
+        a.tbnz(16, 0, 'arena_y')          # tail: d0=x, d1=z sudah pas
+        def orig():
+            a.emit(0xF9400B90)            # ldr x16,[x28,#0x10] asli
+            a.b(entry + 4)
+        delegate_or_original(train_name, orig)
+
+    ground_entry('ground_y', 0x4fc610, 'nav_ground_y')
+    ground_entry('ground_y_from', 0x4fc690, 'nav_ground_y_from')
+
+    # brTraceWalkExceptWall(m, from, toX, toZ, waiting, wallID)
+    #   -> (x, y, z, ok): hybrid CS = XZ+ok dari fungsi asli
+    #   (kolisi dinding tetap berlaku), Y diganti Y arena.
+    a.label('trace_walk')
+    is_cs(0, uniq('trace_walk'))
+    a.tbz(16, 0, 'trace_walk_other')
+    a.frame(0x60)
+    a.strx(0, SP, 0x48)                   # m
+    a.emit(0xF9400B90)                    # stack check asli
+    a.bl(0x4fd964)                        # badan asli (lewati entry)
+    a.strx(0, SP, 0x40)                   # ok
+    a.strd(0, SP, 0x30)                   # x hasil
+    a.strd(2, SP, 0x38)                   # z hasil
+    a.ldrx(0, SP, 0x48)
+    a.ldrd(1, SP, 0x38)
+    a.ldrd(0, SP, 0x30)
+    a.bl('arena_y')
+    a.fmovd(1, 0)                         # y arena
+    a.ldrd(0, SP, 0x30)
+    a.ldrd(2, SP, 0x38)
+    a.ldrx(0, SP, 0x40)                   # ok (sesudah d0 dimuat)
+    a.unframe(0x60)
+    a.ret()
+    a.label('trace_walk_other')
+    def trace_orig():
+        a.emit(0xF9400B90)
+        a.b(0x4fd964)
+    delegate_or_original('nav_trace_walk', trace_orig)
+
+    # brEjectFromCollider(m, pos, waiting) -> pos: CS no-op posisi
+    # (eject Bermuda menggeser bot keluar collider arena CS).
+    a.label('eject')
+    is_cs(0, uniq('eject'))
+    a.tbz(16, 0, 'eject_other')
+    a.ret()                               # d0..d2 tidak diubah
+    a.label('eject_other')
+    def eject_orig():
+        a.emit(0xF9400B90)
+        a.b(0x4fde64)
+    delegate_or_original('nav_eject', eject_orig)
+
+    # brFindPath(m, from, to, waiting) -> []vec3: CS menjalankan
+    # fungsi asli lalu menulis ulang Y tiap waypoint ke Y arena.
+    # frame 0x70: 58=m 50=ptr 48=len 40=cap 38=i
+    a.label('find_path')
+    is_cs(0, uniq('find_path'))
+    a.tbz(16, 0, 'find_path_orig')
+    a.frame(0x70)
+    a.strx(0, SP, 0x58)
+    a.emit(0xF9400B90)                    # stack check asli
+    a.bl(0x4fe414)                        # badan asli (lewati entry)
+    a.strx(0, SP, 0x50)
+    a.strx(1, SP, 0x48)
+    a.strx(2, SP, 0x40)
+    a.strx(31, SP, 0x38)                  # i = 0
+    a.label('find_path_loop')
+    a.ldrx(1, SP, 0x38)
+    a.ldrx(2, SP, 0x48)
+    a.cmpr(1, 2)
+    a.bcond(GE, 'find_path_done')
+    a.ldrx(2, SP, 0x50)                   # ptr
+    a.addshift(3, 1, 1, 1)                # i*3
+    a.addshift(3, 2, 3, 3)                # &waypoint[i] (24 byte)
+    a.strx(3, SP, 0x30)
+    a.ldrd(0, 3, 0)                       # x
+    a.ldrd(1, 3, 16)                      # z
+    a.ldrx(0, SP, 0x58)
+    # d0 tertimpa x0? tidak: d0 register FP terpisah dari x0.
+    a.bl('arena_y')
+    a.ldrx(3, SP, 0x30)
+    a.strd(0, 3, 8)                       # waypoint.y = Y arena
+    a.ldrx(1, SP, 0x38)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x38)
+    a.b('find_path_loop')
+    a.label('find_path_done')
+    a.ldrx(0, SP, 0x50)
+    a.ldrx(1, SP, 0x48)
+    a.ldrx(2, SP, 0x40)
+    a.unframe(0x70)
+    a.ret()
+    a.label('find_path_orig')
+    a.emit(0xF9400B90)
+    a.b(0x4fe414)
+
+    # ---------- roam/zone goal CS per-faction t=0.58 ----------
+    # goal = spawn sendiri + 0.58*(spawn lawan - spawn sendiri),
+    # digeser lateral tegak lurus ruas arena sebesar
+    # ordinal*1.2 - 1.8 (ordinal tim di bot+0xbc).
     def nav_goal(name, entry, train_name):
         a.label(name)
         is_cs(0, uniq(name))
@@ -402,23 +572,48 @@ def build_cave(has_training):
             a.b(entry + 4)
         delegate_or_original(train_name, orig)
         a.label(name + '_cs')
-        # d0..d2 = (spawnA + spawnB) / 2
-        for i, (oa, ob) in enumerate(((0x148, 0x160), (0x150, 0x168),
-                                      (0x158, 0x170))):
-            a.ldrd(i, 0, oa)
-            a.ldrd(3, 0, ob)
-            a.fadd(i, i, 3)
-            a.ldrdlit(3, 'const_half')
-            a.fmul(i, i, 3)
-        # sebaran per indeks bot: x += idx*1.2-3.6, z -= sama
-        a.ldrx(17, 1, 0x10)               # bot index
-        a.scvtf(3, 17)
-        a.ldrdlit(4, 'const_spread')
-        a.fmul(3, 3, 4)
-        a.ldrdlit(4, 'const_spread_mid')
-        a.fsub(3, 3, 4)
-        a.fadd(0, 0, 3)
-        a.fsub(2, 2, 3)
+        # d8..d10 = spawn sendiri, d11..d13 = spawn lawan
+        a.ldrb(17, 1, 5)                  # faction bot
+        a.cmpiw(17, 1)
+        a.bcond(EQ, name + '_f1')
+        for i, off in enumerate((0x160, 0x168, 0x170)):
+            a.ldrd(8 + i, 0, off)
+        for i, off in enumerate((0x148, 0x150, 0x158)):
+            a.ldrd(11 + i, 0, off)
+        a.b(name + '_have')
+        a.label(name + '_f1')
+        for i, off in enumerate((0x148, 0x150, 0x158)):
+            a.ldrd(8 + i, 0, off)
+        for i, off in enumerate((0x160, 0x168, 0x170)):
+            a.ldrd(11 + i, 0, off)
+        a.label(name + '_have')
+        a.ldrdlit(14, 'const_t58')
+        for i in range(3):
+            a.fsub(i, 11 + i, 8 + i)
+            a.fmul(i, i, 14)
+            a.fadd(i, i, 8 + i)           # d0..d2 = titik t=0.58
+        # lateral: perp satuan (-dz, dx)/len * (ordinal*1.2-1.8)
+        a.fsub(3, 13, 10)                 # dz ruas
+        a.fsub(4, 11, 8)                  # dx ruas
+        a.fmul(5, 3, 3)
+        a.fmul(6, 4, 4)
+        a.fadd(5, 5, 6)
+        a.ldrdlit(6, 'const_zero')
+        a.fcmp(5, 6)
+        a.bcond(EQ, name + '_done')       # arena degenerat: tanpa geser
+        a.fsqrt(5, 5)                     # len
+        a.ldrb(17, 1, 0xbc)               # ordinal tim
+        a.scvtf(6, 17)
+        a.ldrdlit(7, 'const_spread')      # 1.2
+        a.fmul(6, 6, 7)
+        a.ldrdlit(7, 'const_nav_lat_mid')  # 1.8
+        a.fsub(6, 6, 7)                   # lateral
+        a.fdiv(6, 6, 5)                   # lateral/len
+        a.fmul(3, 3, 6)
+        a.fsub(0, 0, 3)                   # x -= dz*lateral/len
+        a.fmul(4, 4, 6)
+        a.fadd(2, 2, 4)                   # z += dx*lateral/len
+        a.label(name + '_done')
         a.ret()
 
     nav_goal('nav_roam', 0x4f0180, 'nav_roam')
@@ -464,10 +659,24 @@ def build_cave(has_training):
     a.movrw(1, 31)
     a.b(0x51c5dc)
 
+    # Retire CS tidak tergantung MATCH_BOT: target cfg diganti 1
+    # untuk CS (lolos cek target>0), lalu cmp dipaksa selalu masuk
+    # retire_same; keputusan retire murni di retire_same (manusia
+    # unik + total faction pendatang > 4).
+    a.label('retire_target')              # ganti ldr x1,[x27,#0xfa8]
+    is_cs(0, uniq('retire_target'))
+    a.tbnz(16, 0, 'retire_target_cs')
+    a.adrp(27, CFG_TARGET)
+    a.ldrx(1, 27, CFG_TARGET & 0xFFF)
+    a.b(0x51c5e8)
+    a.label('retire_target_cs')
+    a.movx(1, 1)
+    a.b(0x51c5e8)
+
     a.label('retire_cmp')                 # ganti cmp x1,x2 di 0x51c5fc
     is_cs(0, uniq('retire_cmp'))
     a.tbz(16, 0, 'retire_cmp_orig')
-    a.movx(1, 8)
+    a.movr(1, 31)                         # 0 < total: selalu retire_same
     a.label('retire_cmp_orig')
     a.cmpr(1, 2)
     a.b(0x51c600)
@@ -575,7 +784,8 @@ def build_cave(has_training):
     a.strd(3, SP, 0x60); a.strd(4, SP, 0x68); a.strd(5, SP, 0x70)
     a.bl(F['faceToward'])                 # d0..d2 = arah hadap
     a.strd(0, SP, 0x48); a.strd(1, SP, 0x50); a.strd(2, SP, 0x58)
-    # lateral = ordinal*1.8 - 2.7 ; maju = 0.8 untuk ordinal 1/2
+    # formasi kecil: lateral = ordinal*0.9 - 1.35 ;
+    # maju = 0.4 untuk ordinal 1/2 (jauh dari collider spawn)
     a.ldrx(16, SP, 0x98)
     a.scvtf(6, 16)
     a.ldrdlit(7, 'const_lat_step')
@@ -598,7 +808,6 @@ def build_cave(has_training):
     a.ldrd(3, SP, 0x48)
     a.fmul(3, 3, 7)
     a.fadd(0, 0, 3)
-    a.ldrd(1, SP, 0x80)                   # pos.y = base.y
     # pos.z = base.z + face.x*lateral + face.z*maju
     a.ldrd(2, SP, 0x88)
     a.ldrd(3, SP, 0x48)
@@ -607,6 +816,16 @@ def build_cave(has_training):
     a.ldrd(3, SP, 0x58)
     a.fmul(3, 3, 7)
     a.fadd(2, 2, 3)
+    # pos.y = Y arena di XZ formasi (bukan base.y mentah)
+    a.strd(0, SP, 0x30)
+    a.strd(2, SP, 0x38)
+    a.ldrx(0, SP, 0xa8)
+    a.fmovd(1, 2)
+    a.ldrd(0, SP, 0x30)
+    a.bl('arena_y')
+    a.fmovd(1, 0)
+    a.ldrd(0, SP, 0x30)
+    a.ldrd(2, SP, 0x38)
     a.ldrx(3, SP, 0xa0)                   # bot
     a.strd(0, 3, 0x130); a.strd(1, 3, 0x138); a.strd(2, 3, 0x140)
     a.strd(0, 3, 0xf8); a.strd(1, 3, 0x100); a.strd(2, 3, 0x108)
@@ -622,23 +841,32 @@ def build_cave(has_training):
     a.strw(31, 3, 0x418)                  # targetEnt
     a.strw(31, 3, 0x474)                  # lastTargetEnt
     a.strx(31, 3, 0x2e0)                 # state
-    a.strx(31, 3, 0x320)                  # navPath len
-    a.strx(31, 3, 0x330)                  # pathStep
+    # reset field path/nav agar rute ronde lalu tidak dipakai lagi:
+    # navPath len (ptr/cap dipertahankan), navIdx, nextPathAt (Time
+    # 24 byte), pathStep, flankTarget/flankUntil, resetUntil,
+    # zoneGoalStage, curSpeed, jumpFrac.
+    for off in (0x320, 0x330, 0x338, 0x340, 0x348, 0x350,
+                0x370, 0x378, 0x380, 0x388, 0x3a8, 0x3b0, 0x3b8,
+                0x220, 0x1b0, 0x1b8):
+        a.strx(31, 3, off)
     a.strh(31, 3, 0x630)                  # weapon state
     a.movx(16, 30)
     a.strx(16, 3, 0x490)                  # mag
     a.ldrx(0, SP, 0xa8)
     a.ldrh(16, 0, 0xc8)
     a.strh(16, 3, 0x470)                  # lastHP
-    # roam goal awal = tengah arena
-    for i, (oa, ob) in enumerate(((0x148, 0x160), (0x150, 0x168),
-                                  (0x158, 0x170))):
-        a.ldrd(i, 0, oa)
-        a.ldrd(4, 0, ob)
+    # navGoal + zoneGoal awal = base + 0.58*(target-base), searah
+    # nav_goal per-faction (base/target sudah per tim bot ini).
+    for i, (ob, ot) in enumerate(((0x78, 0x60), (0x80, 0x68),
+                                  (0x88, 0x70))):
+        a.ldrd(i, SP, ob)
+        a.ldrd(4, SP, ot)
+        a.fsub(4, 4, i)
+        a.ldrdlit(5, 'const_t58')
+        a.fmul(4, 4, 5)
         a.fadd(i, i, 4)
-        a.ldrdlit(4, 'const_half')
-        a.fmul(i, i, 4)
-        a.strd(i, 3, 0x2e8 + 8 * i)
+        a.strd(i, 3, 0x2e8 + 8 * i)       # navGoal
+        a.strd(i, 3, 0x208 + 8 * i)       # zoneGoal
     a.unframe(0xc0)
     a.ret()
 
@@ -729,19 +957,79 @@ def build_cave(has_training):
     a.unframe(0x50)
     a.ret()
 
-    # count_humans(x0=m) -> x0=h1, x1=h2 (tanpa call, frame sendiri)
-    a.label('count_humans')
+    # bind_all(x0=m): bindPRIs ulang untuk tiap session unik.
+    # Wajib sesudah PlayerJoin antar-ronde/awal fight: tanpa bind
+    # ulang, PRI bot tidak terikat ke avatar hasil join ulang.
+    # frame 0x50: 38=m 30=i 28=j 20=session
+    a.label('bind_all')
+    a.frame(0x50)
+    a.strx(0, SP, 0x38)
+    a.strx(31, SP, 0x30)                  # i
+    a.label('bind_loop')
+    a.ldrx(0, SP, 0x38)
+    a.ldrx(1, SP, 0x30)
+    a.ldrx(2, 0, 0x10)                    # sessions len
+    a.cmpr(1, 2)
+    a.bcond(GE, 'bind_done')
+    a.ldrx(2, 0, 0x8)                     # sessions ptr
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.cbz(2, 'bind_next')
+    a.strx(2, SP, 0x20)                   # session
+    a.strx(31, SP, 0x28)                  # j = 0 (cek duplikat)
+    a.label('bind_dup_loop')
+    a.ldrx(1, SP, 0x28)
+    a.ldrx(2, SP, 0x30)
+    a.cmpr(1, 2)
+    a.bcond(GE, 'bind_do')
+    a.ldrx(0, SP, 0x38)
     a.ldrx(2, 0, 0x8)
-    a.ldrx(3, 0, 0x10)
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.ldrx(3, SP, 0x20)
+    a.cmpr(2, 3)
+    a.bcond(EQ, 'bind_next')              # pointer sama: sudah di-bind
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x28)
+    a.b('bind_dup_loop')
+    a.label('bind_do')
+    a.ldrx(0, SP, 0x20)
+    a.bl(F['bindPRIs'])
+    a.label('bind_next')
+    a.ldrx(1, SP, 0x30)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x30)
+    a.b('bind_loop')
+    a.label('bind_done')
+    a.unframe(0x50)
+    a.ret()
+
+    # count_humans(x0=m) -> x0=h1, x1=h2 (tanpa call). Pointer sesi
+    # yang sama dihitung sekali: sesi duplikat saat setup/admit
+    # tidak boleh menggeser cap tim/ordinal/retire.
+    a.label('count_humans')
+    a.ldrx(2, 0, 0x8)                     # sessions ptr
+    a.ldrx(3, 0, 0x10)                    # sessions len
     a.movr(0, 31)
     a.movr(1, 31)
-    a.movr(4, 31)
+    a.movr(4, 31)                         # i
     a.label('count_loop')
     a.cmpr(4, 3)
     a.bcond(GE, 'count_done')
     a.addshift(5, 2, 4, 3)
     a.ldrx(5, 5, 0)
     a.cbz(5, 'count_next')
+    a.movr(7, 31)                         # j: cari pointer sama < i
+    a.label('count_dup_loop')
+    a.cmpr(7, 4)
+    a.bcond(GE, 'count_unique')
+    a.addshift(8, 2, 7, 3)
+    a.ldrx(8, 8, 0)
+    a.cmpr(8, 5)
+    a.bcond(EQ, 'count_next')             # duplikat: lewati
+    a.addi(7, 7, 1)
+    a.b('count_dup_loop')
+    a.label('count_unique')
     a.ldrb(6, 5, 0x191)
     a.cmpiw(6, 1)
     a.bcond(EQ, 'count_f1')
@@ -760,19 +1048,76 @@ def build_cave(has_training):
     # ================= setupMatch: spawn + fixup =================
     # Mengganti mov x2,#1 di 0x51c268; x0=m. Kembali ke 0x51c270
     # dengan ronde=1 sudah ditulis dan x0=m.
-    # frame 0xa0: 88=m 80=i 68=ord1 60=ord2
-    #             58=bot 50=faction 48=ordinal 40=oldent 38=newent
+    # frame 0xc0: 88=m 80=i 68=ord1 60=ord2 58=bot 50=faction
+    #             48=ordinal 40=oldent 38=newent 30=keep 28=j
     a.label('setup_spawn')
-    a.frame(0xa0)
+    a.frame(0xc0)
     a.strx(0, SP, 0x88)
     is_cs(0, uniq('setup'))
     a.tbz(16, 0, 'setup_round')
     a.ldrx(0, SP, 0x88)
     a.bl(F['spawnBRBots'])
     a.ldrx(0, SP, 0x88)
-    a.bl('count_humans')                  # x0=h1 x1=h2
+    a.bl('count_humans')                  # x0=h1 x1=h2 (unik)
     a.strx(0, SP, 0x68)                   # ord1 = total faction 1 (h1)
     a.strx(1, SP, 0x60)                   # ord2 = total faction 2 (h2)
+    # Cap tim 4: keep = (4-min(h1,4)) + (4-min(h2,4)), maks len bot.
+    a.cmpi(0, 4)
+    a.bcond(LE, 'setup_keep1')
+    a.movx(0, 4)
+    a.label('setup_keep1')
+    a.movx(16, 4)
+    a.subreg(16, 16, 0)
+    a.cmpi(1, 4)
+    a.bcond(LE, 'setup_keep2')
+    a.movx(1, 4)
+    a.label('setup_keep2')
+    a.movx(17, 4)
+    a.subreg(17, 17, 1)
+    a.addreg(16, 16, 17)                 # keep
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(2, 0, 0x580)                   # len bot
+    a.cmpr(16, 2)
+    a.bcond(LE, 'setup_keep_have')
+    a.movr(16, 2)
+    a.label('setup_keep_have')
+    a.strx(16, SP, 0x30)                  # keep
+    a.strx(16, SP, 0x28)                  # j = keep
+    # Potong bot berlebih dari slice: hapus map HP/life ent lama,
+    # kosongkan pointer ekor (write barrier), lalu len = keep.
+    a.label('setup_trim_loop')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x28)
+    a.ldrx(2, 0, 0x580)
+    a.cmpr(1, 2)
+    a.bcond(GE, 'setup_trim_done')
+    a.ldrx(2, 0, 0x578)
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.strx(2, SP, 0x58)                   # bot berlebih
+    a.ldrw(1, 2, 0)                       # oldent
+    a.bl('delete_hp_life')                # x0=m sudah pas
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x28)
+    a.ldrx(2, 0, 0x578)
+    a.addshift(8, 2, 1, 3)                # &slice[j]
+    a.adrp(17, WB_ENABLED)
+    a.ldrw(17, 17, WB_ENABLED & 0xFFF)
+    a.cbz(17, 'setup_trim_clear')
+    a.ldrx(9, 8, 0)                       # old
+    a.movr(0, 31)                         # new = nil
+    a.bl(F['gcWriteBarrier2'])
+    a.stp(31, 9, 25, 0)
+    a.label('setup_trim_clear')
+    a.strx(31, 8, 0)
+    a.ldrx(1, SP, 0x28)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x28)
+    a.b('setup_trim_loop')
+    a.label('setup_trim_done')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(16, SP, 0x30)
+    a.strx(16, 0, 0x580)                  # len = keep
     a.strx(31, SP, 0x80)                  # i = 0
     a.label('setup_loop')
     a.ldrx(0, SP, 0x88)
@@ -815,17 +1160,27 @@ def build_cave(has_training):
     a.label('setup_rekey')
     a.ldrx(3, SP, 0x58)                   # bot
     a.ldrw(16, 3, 0)
-    a.strw(16, SP, 0x40)                  # oldent
-    a.ldrb(16, 3, 4)                      # slot
-    a.ldrx(17, SP, 0x50)
+    a.strw(16, SP, 0x40)                  # oldent (slot BR 150+)
+    # Slot CS kecil berurutan seperti allocSlot manusia:
+    # slot = ++Match.nextSlot (+0x20); 1 manusia -> bot 2..8.
+    a.ldrx(0, SP, 0x88)
+    a.ldrb(16, 0, 0x20)                   # nextSlot
+    a.addi(16, 16, 1)
+    a.strb(16, 0, 0x20)                   # naikkan counter slot Match
+    a.strb(16, 3, 4)                      # bot.slot
+    a.movx(17, 999)
+    a.addreg(17, 17, 16)
+    a.strw(17, 3, 8)                      # repID/UID = slot+999
+    a.ldrx(17, SP, 0x50)                  # faction
     a.movx(9, 1)
     a.movk(9, 0x100, 16)                  # 0x1000000
     a.mulx(17, 17, 9)
-    a.orrreg(16, 16, 17)
+    a.orrreg(16, 16, 17)                  # ent = (faction<<24)|slot
     a.strw(16, SP, 0x38)                  # newent
     a.ldrx(17, SP, 0x50)
-    a.strb(17, 3, 5)                      # bot faction
-    a.strb(17, 3, 0xbc)                   # player faction
+    a.strb(17, 3, 5)                      # bot.team = faction
+    a.ldrx(17, SP, 0x48)
+    a.strb(17, 3, 0xbc)                   # pl.TeamIdx = ordinal tim
     a.strw(16, 3, 0)                      # bot ent
     a.strw(16, 3, 0x20)                   # player ent
     a.ldrw(17, SP, 0x40)
@@ -853,7 +1208,7 @@ def build_cave(has_training):
     a.ldrx(0, SP, 0x88)
     a.movx(2, 1)
     a.strx(2, 0, 0x70)                    # ronde = 1
-    a.unframe(0xa0)
+    a.unframe(0xc0)
     a.b(0x51c270)
 
     # ================= antar-ronde: reset bot =================
@@ -900,8 +1255,10 @@ def build_cave(has_training):
     a.addi(16, 16, 1)
     a.strx(16, SP, 0x58)
     a.label('post_reset')
-    a.ldrx(0, SP, 0x88)
     a.ldrx(3, SP, 0x60)
+    a.ldrx(16, SP, 0x48)
+    a.strb(16, 3, 0xbc)                   # pl.TeamIdx = ordinal tim
+    a.ldrx(0, SP, 0x88)
     a.ldrw(1, 3, 0)
     a.bl('set_hp_life')
     a.ldrx(0, SP, 0x88)
@@ -919,8 +1276,11 @@ def build_cave(has_training):
     a.strx(1, SP, 0x68)
     a.b('post_loop')
     a.label('post_broadcast')
+    # Urutan wajib: join -> bindPRIs ulang -> PRI -> equip.
     a.ldrx(0, SP, 0x88)
     a.bl('send_joins_all')
+    a.ldrx(0, SP, 0x88)
+    a.bl('bind_all')
     a.ldrx(0, SP, 0x88)
     a.bl('broadcast_pri')
     a.ldrx(0, SP, 0x88)
@@ -932,8 +1292,9 @@ def build_cave(has_training):
 
     # ================= awal fight: broadcast ulang visibilitas =================
     # Mengganti bl startFight di 0x5203d8; args x0=m, x1..x3 waktu.
-    # Ronde >=2: kirim ulang PlayerJoin+PRI+equip sesudah startFight asli,
-    # berjaga-jaga transisi banner/buy menghapus avatar bot di klien.
+    # Ronde >=2: kirim ulang join -> bindPRIs -> PRI -> equip sesudah
+    # startFight asli, berjaga-jaga transisi banner/buy menghapus
+    # avatar bot di klien.
     a.label('start_fight')
     a.frame(0x60)
     a.strx(0, SP, 0x48)
@@ -953,6 +1314,8 @@ def build_cave(has_training):
     a.ldrx(0, SP, 0x48)
     a.bl('send_joins_all')
     a.ldrx(0, SP, 0x48)
+    a.bl('bind_all')
+    a.ldrx(0, SP, 0x48)
     a.bl('broadcast_pri')
     a.ldrx(0, SP, 0x48)
     a.bl('send_equips_all')
@@ -963,23 +1326,91 @@ def build_cave(has_training):
     # ================= retire bot se-faction =================
     # Mengganti bl retireOneBRBot di 0x51c604; x0=m, session pemanggil
     # di [sp,#0x4f0] sebelum frame cave dibuat.
-    # frame 0xa0: 88=m 80=session 78=faction 70=i 68=bot 60=idx 58=ent
-    #             50/48/40=payload ptr/len/cap
+    # CS: retire HANYA bila pointer sesi pendatang unik di slice
+    # sessions dan total faction pendatang (manusia unik + bot) > 4.
+    # Selain itu tidak melakukan apa-apa; CS tidak pernah fallback
+    # ke retireOneBRBot. Non-CS: perilaku asli persis.
+    # frame 0xc0: 88=m 80=session 78=faction 70=i 68=bot 60=idx 58=ent
+    #             50/48/40=payload 38=total faction 30=j
     a.label('retire_same')
     a.ldrx(1, SP, 0x4f0)                  # session baru (stack pemanggil)
-    a.frame(0xa0)
+    a.frame(0xc0)
     a.strx(0, SP, 0x88)
     a.strx(1, SP, 0x80)
     is_cs(0, uniq('retire'))
     a.tbz(16, 0, 'retire_original')
     a.ldrx(1, SP, 0x80)
-    a.cbz(1, 'retire_original')
+    a.cbz(1, 'retire_done')
     a.ldrb(16, 1, 0x191)
     a.strx(16, SP, 0x78)
     a.cmpiw(16, 1)
-    a.bcond(EQ, 'retire_find_init')
+    a.bcond(EQ, 'retire_unique_init')
     a.cmpiw(16, 2)
-    a.bcond(NE, 'retire_original')
+    a.bcond(NE, 'retire_done')
+    a.label('retire_unique_init')
+    # Hitung kemunculan pointer sesi pendatang; harus tepat 1.
+    a.strx(31, SP, 0x38)                  # kemunculan = 0
+    a.strx(31, SP, 0x30)                  # j = 0
+    a.label('retire_unique_loop')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x30)
+    a.ldrx(2, 0, 0x10)                    # sessions len
+    a.cmpr(1, 2)
+    a.bcond(GE, 'retire_unique_done')
+    a.ldrx(2, 0, 0x8)
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.ldrx(3, SP, 0x80)
+    a.cmpr(2, 3)
+    a.bcond(NE, 'retire_unique_next')
+    a.ldrx(16, SP, 0x38)
+    a.addi(16, 16, 1)
+    a.strx(16, SP, 0x38)
+    a.label('retire_unique_next')
+    a.ldrx(1, SP, 0x30)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x30)
+    a.b('retire_unique_loop')
+    a.label('retire_unique_done')
+    a.ldrx(16, SP, 0x38)
+    a.cmpi(16, 1)
+    a.bcond(NE, 'retire_done')            # duplikat: bukan manusia baru
+    # Total faction pendatang = manusia unik faction itu + bot-nya.
+    a.ldrx(0, SP, 0x88)
+    a.bl('count_humans')                  # x0=h1 x1=h2
+    a.ldrx(16, SP, 0x78)
+    a.cmpi(16, 1)
+    a.bcond(EQ, 'retire_total_h')
+    a.movr(0, 1)
+    a.label('retire_total_h')
+    a.strx(0, SP, 0x38)                   # total = manusia faction
+    a.strx(31, SP, 0x30)                  # j = 0
+    a.label('retire_botcount_loop')
+    a.ldrx(0, SP, 0x88)
+    a.ldrx(1, SP, 0x30)
+    a.ldrx(2, 0, 0x580)                   # brBots len
+    a.cmpr(1, 2)
+    a.bcond(GE, 'retire_total_done')
+    a.ldrx(2, 0, 0x578)
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(2, 2, 0)
+    a.cbz(2, 'retire_botcount_next')
+    a.ldrb(16, 2, 5)
+    a.ldrx(17, SP, 0x78)
+    a.cmpr(16, 17)
+    a.bcond(NE, 'retire_botcount_next')
+    a.ldrx(16, SP, 0x38)
+    a.addi(16, 16, 1)
+    a.strx(16, SP, 0x38)
+    a.label('retire_botcount_next')
+    a.ldrx(1, SP, 0x30)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x30)
+    a.b('retire_botcount_loop')
+    a.label('retire_total_done')
+    a.ldrx(16, SP, 0x38)
+    a.cmpi(16, 4)
+    a.bcond(LE, 'retire_done')            # total <= 4: tidak retire
     a.label('retire_find_init')
     a.ldrx(0, SP, 0x88)
     a.ldrx(16, 0, 0x580)
@@ -1060,12 +1491,12 @@ def build_cave(has_training):
     a.subi(3, 3, 1)
     a.strx(3, 0, 0x580)
     a.label('retire_done')
-    a.unframe(0xa0)
+    a.unframe(0xc0)
     a.ret()
     a.label('retire_original')
     a.ldrx(0, SP, 0x88)
     a.bl(F['retireOneBRBot'])
-    a.unframe(0xa0)
+    a.unframe(0xc0)
     a.ret()
 
     # ================= friendly-fire CS mati =================
@@ -1222,11 +1653,13 @@ def build_cave(has_training):
 
     data_double('const_half', 0.5)
     data_double('const_zero', 0.0)
+    data_double('const_one', 1.0)
+    data_double('const_t58', 0.58)
     data_double('const_spread', 1.2)
-    data_double('const_spread_mid', 3.6)
-    data_double('const_lat_step', 1.8)
-    data_double('const_lat_mid', 2.7)
-    data_double('const_fwd', 0.8)
+    data_double('const_nav_lat_mid', 1.8)
+    data_double('const_lat_step', 0.9)
+    data_double('const_lat_mid', 1.35)
+    data_double('const_fwd', 0.4)
 
     cave = a.resolve()
     assert len(cave) <= CAVE_SIZE, len(cave)
@@ -1274,6 +1707,14 @@ def sites(labels):
         0x5224b0: ('02a45039', b(0x5224b0, 'phase_takeover')),
         0x506070: ('900b40f9', b(0x506070, 'ff_guard')),
         0x509090: ('900b40f9', b(0x509090, 'spectate_entry')),
+        # intercept nav anti-clipping (entry fungsi):
+        0x4fc610: ('900b40f9', b(0x4fc610, 'ground_y')),
+        0x4fc690: ('900b40f9', b(0x4fc690, 'ground_y_from')),
+        0x4fd960: ('900b40f9', b(0x4fd960, 'trace_walk')),
+        0x4fde60: ('900b40f9', b(0x4fde60, 'eject')),
+        0x4fe410: ('900b40f9', b(0x4fe410, 'find_path')),
+        # retire CS bebas MATCH_BOT (ldr x1,[x27,#0xfa8]):
+        0x51c5e4: ('61d747f9', b(0x51c5e4, 'retire_target')),
     }
 
 

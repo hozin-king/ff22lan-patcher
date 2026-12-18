@@ -1,7 +1,7 @@
 # Universal Patcher
 
 Aplikasi Android kecil gaya LSPatch modular, Java murni, tanpa Gradle.
-Logo/ikon adaptive terpasang dari `res/`. Memilih APK dan folder output lewat SAF, lalu modul yang cocok dipilih otomatis. Nama hasil selalu `ff22lan-patched.apk`; hasil sebelumnya ditimpa atomik memakai `.ff22lan-patched.apk.tmp` dan cadangan `.ff22lan-patched.apk.bak` yang dihapus sesudah sukses, tanpa salinan bernomor:
+Logo/ikon adaptive terpasang dari `res/`. UI sederhana: pilih APK, tekan Patch — Patch langsung aktif sesudah APK valid, tanpa wajib memilih folder. Hasil default otomatis ditulis via MediaStore ke `Download/UniversalPatcher/ff22lan-patched.apk`, menimpa hasil lama secara atomik memakai berkas sementara `ff22lan-patched-tmp.apk` + cadangan `ff22lan-patched-backup.apk` (nama bernomor dari provider diterima dan dilacak via Uri, lalu dibersihkan). Bila MediaStore ditolak sebelum patch mulai, otomatis jatuh ke folder aplikasi `Android/data/<paket>/files/Download/UniversalPatcher/`. Opsi sekunder **Folder lain (opsional)** memakai SAF `OpenDocumentTree` untuk menulis `ff22lan-patched.apk` ke folder pilihan dengan timpa atomik yang sama (tmp/cadangan bernomor provider dilacak via Uri, sisa dibersihkan, rollback memulihkan hasil lama); pilihan diingat lewat izin persistable dan bisa dikembalikan ke Download otomatis. Root Download tidak dipaksakan (Android 11+ memblokir pemilihannya; pilih subfoldernya bila mau). Folder pilihan yang tidak bisa dipakai dilaporkan, tidak diam-diam dialihkan ke Download.
 
 Fitur hasil patch: auto-login offline, guild + 20 player dummy,
 V-Badge/Unlock-All otomatis, bot dummy training (bergerak, menembak,
@@ -51,7 +51,7 @@ app-src/
   AndroidManifest.xml
   build.sh                 # javac -> d8 -> aapt2 -> zipalign -> apksigner
   src/id/hozinking/ff22lanpatcher/
-    MainActivity.java      # UI Bahasa Indonesia + SAF folder output tetap
+    MainActivity.java      # UI sederhana: pilih APK + Patch; folder lain opsional (SAF)
     core/AtomicOutputCommitter.java # timpa output + rollback cadangan
     core/PatcherCore.java        # validasi + salin ZIP streaming + alignment
     core/MatchServerPatches.java # DAFTAR PATCH BYTE terpusat (ganti di sini)
@@ -65,7 +65,7 @@ app-src/
   test/
     TestMain.java          # uji logika di JVM desktop
     ModuleRegistryTest.java # cocok/tolak/ambigu + AXML nyata opsional
-    AtomicOutputCommitterTest.java # timpa output tetap + rollback
+    AtomicOutputCommitterTest.java # timpa output tetap + rollback + nama bernomor provider
     run-module-tests.sh     # jalankan tes registry modular
     make_synthetic_mini.py # APK mini lama; kini sengaja ditolak modul strict
 ```

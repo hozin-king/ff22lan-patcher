@@ -61,7 +61,13 @@ public final class ServerBootstrap {
             }
             ProxyServer.start();
         } catch (Throwable th2) {
-            Log.e(TAG, "bootstrap failed", th2);
+            // Fail-closed: e.g. PatchOverlay.apply throws on any incomplete
+            // overlay merge, so Node/match/proxy above never started on a
+            // partially merged server. Allow a later start() to retry.
+            Log.e(TAG, "bootstrap FAILED, server NOT started: " + th2.getMessage(), th2);
+            synchronized (ServerBootstrap.class) {
+                started = false;
+            }
         }
     }
 

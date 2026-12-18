@@ -34,17 +34,27 @@ idempoten (output sama dengan input).
 - `MATCH_BR_BOT_DIFFICULTY` — mengatur AI bot CS: `-1` membuat bot diam
   (step mati, relay tetap jalan), `0` ke atas aktif. Nilai ini juga
   dipakai bot BR/training.
-- `MATCH_BOT` tidak wajib untuk CS: target spawn dipaksa lokal khusus CS.
-  BR asli tidak berubah.
+- `MATCH_BOT` tidak wajib untuk CS: target spawn dan retire dipaksa
+  lokal khusus CS, tidak membaca target `MATCH_BOT`. BR asli tidak
+  berubah.
 
 ## Perilaku yang dibangun
 
 - Saat `setupMatch`, CS selalu men-spawn 7 bot (bukan `8 - sesi`, yang
   membuat tim kurang dari 4v4 bila ada sesi ekstra/duplikat saat setup).
-  Faction bot diisi ke tim yang totalnya paling kecil, sehingga satu
-  manusia + 7 bot berakhir tepat 4 lawan 4 dari faction mana pun.
-  Ent di-rekey menjadi `(faction << 24) | slot` sebelum join/PRI
-  dikirim, dan map HP/status ditulis ulang dengan ent baru.
+  Manusia dihitung unik per pointer sesi (`count_humans` mendedup).
+  Tim dicap 4: bot yang dipertahankan hanya
+  `(4-min(h1,4)) + (4-min(h2,4))`, sisanya dipotong dari slice
+  (map HP/status ent lama dihapus, pointer ekor dikosongkan dengan
+  write barrier, `len` diturunkan) sebelum rekey. Faction bot diisi
+  ke tim yang totalnya paling kecil, sehingga satu manusia + 7 bot
+  berakhir tepat 4 lawan 4 dari faction mana pun.
+- Rekey slot CS kecil berurutan seperti `allocSlot` manusia (bukan
+  slot BR 150+): `slot = ++Match.nextSlot` (`Match+0x20` dinaikkan),
+  satu manusia berakhir bot slot 2–8. Ent `(faction << 24) | slot`,
+  `bot.slot` ditulis, repID/UID (`bot+8`) = `slot + 999`, dan
+  `pl.TeamIdx` (`bot+0xbc`) = ordinal di dalam tim (0–3), bukan
+  faction. Map HP/status ditulis ulang dengan ent baru.
 - Friendly-fire mati di CS: gerbang di awal `applyDamage` menolak
   damage antar ent se-faction (penyerang bukan 0, bukan diri sendiri,
   faction byte ent sama dan nonzero). Akar masalahnya: `applyDamage`
@@ -58,36 +68,59 @@ idempoten (output sama dengan input).
   pemain solo yang mati menerima target penonton 0 dan tidak bisa
   jadi penonton.
 - Bot ditempatkan di titik spawn arena tim masing-masing (arena CS aktif
-  di `Match+0x130`) dengan offset formasi kecil, menghadap spawn lawan,
-  diberi senjata primary dataID 2 + close dataID 3, vest 301, helmet
-  201, gloo 3.
+  di `Match+0x130`) dengan formasi lebih kecil (lateral
+  `ordinal*0.9-1.35`, maju 0.4), Y dari interpolasi arena, menghadap
+  spawn lawan, diberi senjata primary dataID 2 + close dataID 3,
+  vest 301, helmet 201, gloo 3. Field path/nav direset
+  (`navPath` len, `navIdx`, `nextPathAt`, `pathStep`, flank/reset,
+  `zoneGoalStage`, `curSpeed`, `jumpFrac`).
+- Anti-clipping: `arena_y` menginterpolasi Y sepanjang ruas
+  spawnA→spawnB (proyeksi XZ, t diclamp 0..1).
+  `brGroundY`/`brGroundYFrom` CS mengembalikan Y arena;
+  `brTraceWalkExceptWall` hybrid (XZ + ok dari fungsi asli, Y
+  arena); `brEjectFromCollider` CS no-op posisi; waypoint hasil
+  `brFindPath` ditulis ulang Y-nya ke Y arena. Di luar CS semua
+  intercept ini mendelegasikan ke cave training (bila ada) atau
+  fungsi asli.
 - Bot fallback lama (`spawnFallbackBot`) ditekan bila bot CS aktif;
   bila spawn CS gagal/kosong, fallback asli tetap boleh jalan.
 - `stepBRBots` + `relayBRBots` hanya berjalan selama phase fight CS
   (phase 4); gerbang BR dibuka lokal per situs, flag BR global
   (`Match+0x421`) tidak dinyalakan, dan `brPhase` dipaksa 2 hanya lokal
   di step/relay/equip.
-- Roam/zone goal AI diarahkan ke tengah arena agar bot maju dan kontak
-  (jarak spawn arena 80–140 m, di luar jarak deteksi awal AI).
+- Roam/zone goal AI per-faction: titik t=0.58 dari spawn sendiri
+  menuju spawn lawan, digeser lateral tegak lurus ruas arena
+  sebesar `ordinal*1.2-1.8`, agar bot maju dan kontak (jarak spawn
+  arena 80–140 m, di luar jarak deteksi awal AI).
 - Antar-ronde (`postBannerEdge`): HP/status semua bot direset, bot
-  dipindah ke arena baru, target/timer/senjata/mag direset, lalu
-  disiarkan `NotifyRevive` per bot, PRI, dan equip ke semua session.
-- Manusia kedua yang join terlambat: satu bot faction yang sama
-  di-retire (`PlayerDead`, map dibersihkan, elemen slice dihapus dengan
-  write barrier Go) agar total tetap 8.
+  dipindah ke arena baru, ordinal tim ditulis ulang, target/timer/
+  senjata/mag direset, lalu disiarkan `NotifyRevive` per bot dan
+  urutan join → `bindPRIs` ulang semua sesi unik → PRI → equip.
+  Awal fight ronde ≥2 memakai urutan yang sama.
+- Manusia yang join terlambat: satu bot faction yang sama di-retire
+  (`PlayerDead`, map dibersihkan, elemen slice dihapus dengan write
+  barrier Go) hanya bila pointer sesinya unik di slice sessions dan
+  total faction pendatang (manusia unik + bot) melebihi 4. CS tidak
+  pernah fallback ke `retireOneBRBot` dan retire tidak tergantung
+  `MATCH_BOT` (target cfg dan cmp total diganti khusus CS).
 - Reconnect/takeover mengirim ulang join/equip/PRI bot melalui gerbang
   admit/takeover yang dibuka khusus CS.
 
 ## Mekanisme patch
 
-- 28 situs patch 4-byte (gerbang spawn/step/relay/join/equip, phase
+- 35 situs patch 4-byte (gerbang spawn/step/relay/join/equip, phase
   lokal, cap/target spawn, spawn di setup, tekan fallback, reset
-  antar-ronde, retire, bind PRI admitFirst, gerbang friendly-fire
-  `applyDamage`, spectator `spectateFor`).
+  antar-ronde, retire termasuk target bebas `MATCH_BOT`, bind PRI
+  admitFirst, gerbang friendly-fire `applyDamage`, spectator
+  `spectateFor`, intercept nav `brGroundY`/`brGroundYFrom`/
+  `brTraceWalkExceptWall`/`brEjectFromCollider`/`brFindPath`).
+  Empat situs nav pertama juga situs training: pada varian
+  training+CS situs itu dialihkan ke cave CS yang mendelegasikan
+  match non-CS ke label nav cave training.
 - Cave kode di VA `0x592600` (file offset `0x582600`), sesudah cave
   training di `0x590600`; segmen LOAD R E diperluas
-  `filesz/memsz` menjadi `0x584600`. Ukuran cave: 5328 byte (CS saja),
-  5256 byte (training+CS), cadangan region `0x2000`.
+  `filesz/memsz` menjadi `0x584600`. Ukuran cave: 7416 byte (CS saja),
+  7336 byte (training+CS), cadangan region `0x2000`.
 
 ## Batas jujur / belum terbukti
 
@@ -95,16 +128,17 @@ idempoten (output sama dengan input).
   join/equip/PRI/`NotifyRevive` bot BR dan movement replication-nya.
 - Senjata dataID 2/3 dan skin 0 belum terbukti pilihan yang benar untuk
   CS.
-- Offset formasi bisa menaruh bot di dalam collider/dinding arena
-  tertentu; tengah arena sebagai goal bisa tidak terjangkau dan Y
-  rata-rata spawn bisa salah di area bertingkat.
+- Offset formasi yang lebih kecil tetap bisa menaruh bot di dalam
+  collider/dinding arena tertentu; goal t=0.58 bisa tidak terjangkau
+  dan Y interpolasi spawnA–spawnB bisa salah di area bertingkat/
+  bercabang (bukan permukaan arena sebenarnya).
 - AI BR membawa perilaku loot/medkit/gloo/skill/rescue yang belum
   dipetakan penuh di CS; bot bisa menyimpang dari perilaku CS murni.
 - Knock/rescue 4v4 mengikuti jalur damage umum yang sudah menangani
   `brBot`, tetapi belum dipastikan sesuai client CS.
-- Manusia lebih dari 4 pada satu tim, custom room tidak seimbang, atau
-  join terlambat sesudah bot se-faction habis dapat membuat total/tim
-  tidak tepat 4v4.
+- Manusia lebih dari 4 pada satu tim tidak bisa dicap (manusia tidak
+  di-retire); bot tim lawan tetap dicap 4. Join terlambat sesudah bot
+  se-faction habis juga dapat membuat total/tim tidak tepat 4v4.
 - Cave berada di luar pclntab Go: traceback, async preemption, stack
   growth, dan GC stack scan yang melewati frame cave berisiko
   berhenti/melewatkan frame (pola yang sama dengan cave training).
@@ -117,22 +151,30 @@ idempoten (output sama dengan input).
   sehingga musuh tak terlihat tetapi tetap menembak. Antar-ronde
   (`post_banner`) dan awal fight ronde >=2 (`start_fight`) kini
   mengirim ulang `PlayerJoin` semua bot (`sendBRBotJoinsTo`, cmd
-  0x65 — mekanisme yang sama dengan `respawnBot` bawaan) + PRI +
-  equip, sesudah posisi/HP/life direset ke spawn sisi sendiri.
+  0x65 — mekanisme yang sama dengan `respawnBot` bawaan), lalu
+  `bindPRIs` ulang, PRI, dan equip, sesudah posisi/HP/life direset
+  ke spawn sisi sendiri.
 
 ## Verifikasi yang sudah dilakukan
 
-- Skrip menolak binary rusak/sebagian terpatch (exit 1).
-- Idempotensi kedua varian: output kedua identik byte-per-byte (`cmp`).
-- Diff terhadap input hanya pada PHDR LOAD R E, 29 situs patch, dan
-  region cave.
-- Disassembly Capstone atas cave dan situs patch: tidak ada instruksi
-  invalid selain konstanta double di ekor cave; cabang kondisional dan
-  instruksi FP diaudit khusus (dua bug assembler — pemetaan kode
-  kondisi dan basis encoding `fadd`/`fsub` — ditemukan dan diperbaiki
-  sebelum hasil final dibuat).
+- Classify varian: binary asli → `orig`, patch training persis →
+  `training`, hasil baru → `cs`/`training+cs`; hasil CS lama dan
+  binary yang di-flip 1 byte (cave, situs nav/retire, PHDR, cave
+  training) ditolak (`None`/exit 1).
+- Patch binary asli dan binary training keduanya berhasil
+  (35 situs patch); idempotensi kedua varian: output kedua identik
+  byte-per-byte (`cmp`).
+- Diff terhadap input asli hanya pada PHDR LOAD R E, 35 situs patch,
+  dan region cave. Pada varian training+CS, cave training identik
+  byte-per-byte dengan input dan situs training non-bersama tidak
+  berubah; cabang delegasi nav ke cave training
+  (`0x5907d8`/`0x5907f0`/`0x590808`/`0x59082c`) terverifikasi di
+  disassembly.
+- Disassembly radare2/rasm2 atas kedua cave: tidak ada instruksi
+  invalid selain konstanta double di ekor cave; `arena_y`
+  (fcmp/fcsel clamp, fdiv) dan cabang intercept diaudit khusus.
 - SHA-256 hasil final:
   - `libmatchserver-cs.so`:
-    `b2d0401d20adf3d294d5948a21c55102cccbaf1542b4ae6255df20457cbfea09`
+    `3f82b5d48803aa16a3d2e1b4586c6d7739bf5db1406b903c63a41f2574229db4`
   - `libmatchserver-training-cs.so`:
-    `3babfd18be834158d4882d3ed3a8f17cf1d9cffb03c7e204189d67d348fad15d`
+    `e440d1699b26e8a293c2d7ffd603289c4f7e1c2ed6df83b069fe021c94c95b9d`

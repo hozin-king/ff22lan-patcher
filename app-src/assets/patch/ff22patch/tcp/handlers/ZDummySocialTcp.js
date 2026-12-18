@@ -12,11 +12,28 @@
  *   CHAT(30)/LIKE_MSG(2)         like a dummy -> dummy likes back
  * (CHANNEL/world chat lives in ChannelChat.js + ../_dummyChat.js — clan /
  * whisper / group / room chat channels are not routed there or here.)
- *   ROOM(14)/INVITE(22)          invite dummy -> dummy joins your room;
+ *   ROOM(14)/INVITE(22)          invite dummy -> dummy joins your room (ready);
  *                                invite real player -> RoomInviteNtf push
  *   GROUP(5)/INVITE(2)           invite dummy -> dummy accepts into your group
  *   GROUP(5)/ACCEPT(4)           accept dummy invite -> dummy group materialises
  *   GROUP(5)/JOIN(33)            join dummy -> dummy group materialises, you join
+ *
+ * Lobby ready/start overrides (delegate to the original GroupOps /
+ * MatchmakingGroupStart handlers, only dummy state is repaired first):
+ *
+ *   GROUP(5)/READY(15)           dummy teammates are forced ready; in a
+ *                                dummy-captain group, all-real-ready auto-
+ *                                starts matchmaking (the dummy captain has
+ *                                no client to press START), un-ready cancels
+ *   GROUP(5)/START(9)            heal dummy ready + group_mode capacity
+ *   MATCHMAKING(3)/GROUPSTART(3) same heal before the original handler
+ *
+ * Why: groups.accept() seats every joiner with ready=false (correct for a
+ * real player, who then presses READY). A dummy has no client, so an
+ * invited dummy stayed not-ready forever and the leader's start button
+ * never enabled ("tombol siap tidak bisa dipencet"). Symmetrically, after
+ * accepting a dummy captain's invite the real player could ready up but
+ * nobody ever started the match.
  *
  * Honest limits: dummy players have no session, so "accepting" is simulated
  * by seating the dummy in the real group/room record on the bus. They then
@@ -26,10 +43,14 @@
  * like the unrouted original, and group ops delegate.
  */
 
-const { EProtocol, EGroup, EGroupErr, EGroupLeaveReason, ECustomRoom, ECustomRoomErr } = require('../protocol');
+const {
+  EProtocol, EGroup, EGroupErr, EGroupLeaveReason, ECustomRoom, ECustomRoomErr, EMatchmaking
+} = require('../protocol');
 const groups = require('../groups');
 const rooms = require('../rooms');
+const matchmaker = require('../matchmaker');
 const { getBus } = require('../../bus/instance');
+const { getRepo } = require('../../db/repo');
 const dummy = require('../../handlers/_dummy');
 const activity = require('../../handlers/_dummy_activity');
 
@@ -64,6 +85,220 @@ function pushToCaller(ctx, protocol, cmd, typeName, obj, step = 0) {
   }
 }
 
+
+// --- lobby ready/start helpers -------------------------------------------------
+
+/** Delay before a dummy captain auto-starts, so the client renders the
+ *  ready state first. FF22_DUMMY_START_DELAY_MS=0 makes it immediate. */
+function startDelayMs() {
+  const base = Number(process.env.FF22_DUMMY_START_DELAY_MS);
+  if (!Number.isFinite(base) || base < 0) return 800;
+  return Math.min(10000, base);
+}
+
+function hasDummyMember(group) {
+  return !!group && (group.members || []).some((m) => dummy.isDummyPlayerId(m.account_id));
+}
+
+function dummyCaptain(group) {
+  if (!group || !(group.members || []).length) return false;
+  return dummy.isDummyPlayerId(group.members[0].account_id)
+    || dummy.isDummyPlayerId(group.id);
+}
+
+/** Smallest group_mode (SOLO=0..QUAD=3) whose capacity seats n members. */
+function modeForCapacity(n) {
+  return Math.max(0, Math.min(3, Number(n || 1) - 1));
+}
+
+/**
+ * Force every dummy member ready=true. A dummy has no client to press
+ * READY, so any ready=false dummy (fresh groups.accept() seat, or a group
+ * record persisted before this fix) would block the leader's start button
+ * forever. Returns { group, changed } with the freshest record we have;
+ * optionally broadcasts READY_NTF so already-seated clients re-render.
+ */
+async function healDummyReady(group, ctx, broadcast = false) {
+  if (!dummy.enabled() || !group) return { group, changed: false };
+  let fresh = group;
+  let changed = false;
+  for (const m of (group.members || [])) {
+    if (!dummy.isDummyPlayerId(m.account_id) || m.ready) continue;
+    try {
+      fresh = await groups.setReady(m.account_id, true);
+      changed = true;
+    } catch (e) {
+      if (ctx && ctx.logger) {
+        ctx.logger.warn(`[dummy] heal ready uid=${m.account_id} group=${group.id}: ${e.message}`);
+      }
+    }
+  }
+  if (changed && broadcast) {
+    groups.broadcast(fresh, null, EGroup.READY_NTF, 'tcp.GroupInfo', groups.toGroupInfo(fresh));
+  }
+  return { group: fresh, changed };
+}
+
+/**
+ * Grow group_mode so `needed` members fit (e.g. inviting a dummy while the
+ * lobby is still in SOLO mode: capacity 1 would reject the accept with
+ * REACHMAXMEMBER). Only the captain can change the mode (groups.change
+ * enforces it); a non-captain caller keeps the original error path.
+ */
+async function ensureGroupCapacity(group, needed, callerId, ctx) {
+  if (!group || groups.capacityForMode(group.group_mode) >= needed) return group;
+  const captainId = group.members && group.members[0] && Number(group.members[0].account_id);
+  if (captainId !== Number(callerId)) return group;
+  try {
+    const fresh = await groups.change(callerId, {
+      group_id: group.id, group_mode: modeForCapacity(needed)
+    });
+    if (ctx && ctx.logger) {
+      ctx.logger.info(`[dummy] group=${group.id} group_mode ${group.group_mode}->${fresh.group_mode} to seat ${needed}`);
+    }
+    return fresh;
+  } catch (e) {
+    if (ctx && ctx.logger) ctx.logger.warn(`[dummy] grow group_mode group=${group.id}: ${e.message}`);
+    return group;
+  }
+}
+
+function modeFromGroup(group) {
+  return {
+    map_id: (Array.isArray(group.map_ids) && group.map_ids[0]) || 1,
+    game_mode: group.game_mode || 1,
+    match_mode: group.match_mode || 1,
+    difficulty: group.difficulty || 0,
+    group_mode: group.group_mode != null ? group.group_mode : 0
+  };
+}
+
+/** Real member accounts only — dummies have no account row / match handoff,
+ *  the match server fills their seats with bots (same as GroupOps start). */
+async function realMemberAccounts(group, callerAccount) {
+  const out = [];
+  const callerId = Number(callerAccount && (callerAccount.uid || callerAccount.account_id) || 0);
+  for (const m of (group.members || [])) {
+    const id = Number(m.account_id);
+    if (!id || dummy.isDummyPlayerId(id)) continue;
+    if (id === callerId) { out.push(callerAccount); continue; }
+    const acc = await getRepo().getById(id).catch(() => null);
+    if (acc) out.push(acc);
+  }
+  return out;
+}
+
+// Groups with an auto-start already claimed in this process (double READY
+// presses must not enqueue twice / refresh the queue join time).
+const autoStarting = new Set();
+
+/** Mirror of GroupOps startHandler, for a dummy captain who cannot press
+ *  START: claim matchmaking state, enqueue the real members as a party,
+ *  push GROUP START_NTF + MATCHMAKING START_NTF to everyone. */
+async function startGroupMatch(group, ctx) {
+  const accounts = await realMemberAccounts(group, ctx.account);
+  if (!accounts.length) return false;
+  await groups.setMatchmakingState(group.id, true);
+  const info = groups.toGroupInfo(group);
+  matchmaker.enqueueParty(accounts, modeFromGroup(group), group.id);
+  groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
+    group_info: info, avg_wait_time_sec: 15
+  });
+  groups.broadcast(group, null, EMatchmaking.START_NTF, 'tcp.MatchmakingStartNtf', {
+    map_ids: info.map_ids, game_mode: info.game_mode, difficulty: info.difficulty,
+    match_mode: info.match_mode, avg_wait_time_sec: 15
+  }, EProtocol.MATCHMAKING);
+  ctx.logger.info(`[dummy] auto-start group=${group.id} captain=dummy players=[${accounts.map((a) => a.uid).join(',')}]`);
+  return true;
+}
+
+/**
+ * In a dummy-captain group: when every member is ready (dummies always
+ * are, after heal), start matchmaking for the real members. Re-checks the
+ * fresh record after the delay so an un-ready/leave in between wins.
+ */
+/** True when a real member is actually in the matchmaker queue. A group
+ *  can carry state=MATCHMAKING with an empty queue (match formed/cancelled
+ *  through a path that did not reset it, member left, …) — that stale
+ *  state must not lock ready/start forever. */
+async function anyRealQueued(group) {
+  const bus = getBus();
+  if (!bus) return false;
+  for (const m of (group.members || [])) {
+    const id = Number(m.account_id);
+    if (!id || dummy.isDummyPlayerId(id)) continue;
+    if (await bus.hget('mmqueue', String(id))) return true;
+  }
+  return false;
+}
+
+async function maybeAutoStart(group, ctx) {
+  if (!dummy.enabled() || !dummyCaptain(group)) return false;
+  if (Number(group.state) === groups.STATE_MATCHMAKING) {
+    if (await anyRealQueued(group)) return false;
+    await groups.setMatchmakingState(group.id, false); // stale state, heal
+    group = { ...group, state: groups.STATE_IDLE };
+  }
+  if (!(group.members || []).every((m) => m.ready)) return false;
+  if (!(group.members || []).some((m) => !dummy.isDummyPlayerId(m.account_id))) return false;
+  const groupId = Number(group.id);
+  if (autoStarting.has(groupId)) return false;
+  autoStarting.add(groupId);
+  const run = async () => {
+    try {
+      const fresh = await groups.get(groupId);
+      if (!fresh || !dummyCaptain(fresh)) return;
+      if (Number(fresh.state) === groups.STATE_MATCHMAKING && await anyRealQueued(fresh)) return;
+      const { group: healed } = await healDummyReady(fresh, ctx, true);
+      if (!(healed.members || []).every((m) => m.ready)) return;
+      await startGroupMatch(healed, ctx);
+    } catch (e) {
+      ctx.logger.warn(`[dummy] auto-start group=${groupId}: ${e.message}`);
+    } finally {
+      autoStarting.delete(groupId);
+    }
+  };
+  const delay = startDelayMs();
+  if (delay > 0) {
+    const t = setTimeout(run, delay);
+    if (t.unref) t.unref();
+  } else {
+    await run();
+  }
+  return true;
+}
+
+/** Un-readying in a dummy-captain group cancels the queued match (the
+ *  dummy captain cannot press STOP either). */
+async function cancelAutoStart(group, ctx) {
+  if (!group || Number(group.state) !== groups.STATE_MATCHMAKING) return false;
+  autoStarting.delete(Number(group.id));
+  await groups.setMatchmakingState(group.id, false);
+  const realIds = (group.members || [])
+    .map((m) => Number(m.account_id))
+    .filter((id) => id && !dummy.isDummyPlayerId(id));
+  matchmaker.cancelMany(realIds);
+  const info = groups.toGroupInfo(group);
+  const stopper = (group.members || []).find((m) => Number(m.account_id) === Number(ctx.account.uid))
+    || (group.members || [])[0] || { account_id: ctx.account.uid };
+  groups.broadcast(group, null, EGroup.STOP_NTF, 'tcp.GroupStopNtf', {
+    stoper_info: groups.toMemberInfo(stopper, group.map_ids), group_info: info
+  });
+  groups.broadcast(group, null, EMatchmaking.STOP_NTF, 'tcp.Empty', {}, EProtocol.MATCHMAKING);
+  ctx.logger.info(`[dummy] auto-start cancelled group=${group.id} by uid=${ctx.account.uid}`);
+  return true;
+}
+
+/** Original handler lookup for delegation (GroupOps exports an array,
+ *  MatchmakingGroupStart a single descriptor). Lazy so load order and
+ *  partial overlays can never create a require cycle. */
+function originalGroupHandler(subcmd) {
+  const mod = require('./GroupOps'); // eslint-disable-line global-require
+  const list = Array.isArray(mod) ? mod : [mod];
+  const found = list.find((h) => h && h.protocol === EProtocol.GROUP && h.subcmd === subcmd);
+  if (!found) throw new Error(`GroupOps handler subcmd=${subcmd} not found`);
+  return found.handler;
+}
 
 const likeMsgHandler = {
   protocol: EProtocol.CHAT, // 30
@@ -129,24 +364,48 @@ const roomInviteHandler = {
       ctx.logger.info(`[dummy] RoomInvite uid=${ctx.account.uid} -> real ${inviteeId} room=${room.id}`);
       return {};
     }
-    // Dummy invitee accepts: seat them in the caller's room record.
-    if (room.members.some((m) => Number(m.account_id) === inviteeId)) return {}; // idempotent
+    // Dummy invitee accepts: seat them in the caller's room record, ready.
+    const bus = getBus();
+    if (!bus) { ctx.ret = ECustomRoomErr.NOROOM; return {}; }
+    const seated = room.members.find((m) => Number(m.account_id) === inviteeId);
+    if (seated) {
+      // Idempotent re-invite; also heal a not-ready dummy record so the
+      // owner's start button is not blocked by a teammate who can never
+      // press SETREADY.
+      if (!seated.ready) {
+        seated.ready = true;
+        await bus.hset('rooms', String(room.id), JSON.stringify(room));
+        rooms.broadcast(room, null, ECustomRoom.SETREADY_NTF,
+          'tcp.RoomSetReadyNtf', rooms.setReadyNtf(room));
+      }
+      return {};
+    }
     if (room.members.length >= (room.max_member_num || 8)) {
       ctx.ret = ECustomRoomErr.REACHMAXMEMBERS;
       return {};
     }
-    const bus = getBus();
-    if (!bus) { ctx.ret = ECustomRoomErr.NOROOM; return {}; }
     await stealDummyFromRoom(inviteeId, room.id);
     const acc = dummy.dummyAccountById(inviteeId, ctx.account.region);
+    // Emptier team first, lowest FREE seat in it (member count is not a
+    // seat index: switch-seat/leave can leave gaps, and a colliding seat
+    // renders on top of an existing member).
+    const perTeamCap = Math.max(1, Math.ceil((room.max_member_num || 8) / 2));
     const counts = [0, 0];
     for (const m of room.members) counts[((m.group_id || 1) - 1) % 2] += 1;
-    const groupId = counts[0] <= counts[1] ? 1 : 2;
+    let groupId = 0; let seat = -1;
+    for (const gid of (counts[0] <= counts[1] ? [1, 2] : [2, 1])) {
+      const taken = new Set(room.members
+        .filter((m) => (m.group_id || 1) === gid).map((m) => m.seat));
+      seat = -1;
+      for (let s = 0; s < perTeamCap; s += 1) if (!taken.has(s)) { seat = s; break; }
+      if (seat >= 0) { groupId = gid; break; }
+    }
+    if (!groupId) { ctx.ret = ECustomRoomErr.REACHMAXMEMBERS; return {}; }
     const sel = acc.selected_items || {};
     const member = {
       account_id: inviteeId, nickname: acc.nickname,
       head_pic: sel.head_pic || 0, banner_id: sel.banner_id || 0,
-      role: 1, group_id: groupId, seat: counts[groupId - 1], ready: true,
+      role: 1, group_id: groupId, seat, ready: true,
       rank: acc.rank || 1, cs_rank: 1
     };
     room.members.push(member);
@@ -235,9 +494,15 @@ async function materializeDummyGroup(captainId, ctx) {
 }
 
 async function acceptIntoGroup(account, groupId, ctx, availableMaps) {
-  const { group, already } = await groups.accept(account, {
+  const accepted = await groups.accept(account, {
     group_id: groupId, available_maps: availableMaps
   });
+  const { already } = accepted;
+  // groups.accept() seats the joiner ready=false. For a dummy joiner (and
+  // any dummy already seated) that is a dead end — no client will ever
+  // press READY for them — so force dummy members ready BEFORE the
+  // JOIN_NTF, making the first GroupInfo the leader sees startable.
+  const { group } = await healDummyReady(accepted.group, ctx, false);
   const info = groups.toGroupInfo(group);
   groups.broadcast(group, already ? account.uid : null, EGroup.JOIN_NTF, 'tcp.GroupInfo', info);
   if (already) groups.pushToAccount(account.uid, EGroup.JOIN_NTF, 'tcp.GroupInfo', info);
@@ -260,7 +525,14 @@ const groupInviteHandler = {
     return groups.runOp(ctx, async () => {
       let group = await groups.getByAccount(ctx.account.uid);
       if (!group) group = await groups.create(ctx.account, {});
-      if (group.members.some((m) => Number(m.account_id) === inviteeId)) return {}; // idempotent
+      if (group.members.some((m) => Number(m.account_id) === inviteeId)) {
+        // Idempotent re-invite — but heal a stuck not-ready dummy (record
+        // from before the auto-ready fix) instead of silently returning.
+        await healDummyReady(group, ctx, true);
+        return {};
+      }
+      // Inviting from SOLO/DUAL lobby mode must not die on capacity.
+      group = await ensureGroupCapacity(group, group.members.length + 1, ctx.account.uid, ctx);
       const prev = await broadcastDummyGroupLeave(inviteeId, group.id);
       const acc = dummy.dummyAccountById(inviteeId, ctx.account.region);
       await acceptIntoGroup(acc, group.id, ctx, group.map_ids);
@@ -325,10 +597,94 @@ const groupJoinHandler = {
   }
 };
 
+// --- group ready / start (dummy-aware delegates) --------------------------------
+
+const groupReadyHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.READY, // 15
+  reqType: 'tcp.GroupReadyReq',
+  resType: 'tcp.GroupInfo',
+  async handler(reqObj, ctx) {
+    // Original handler first: sets the caller's ready flag, broadcasts
+    // READY_NTF to the others, returns GroupInfo (or ctx.ret on error).
+    const res = await originalGroupHandler(EGroup.READY)(reqObj, ctx);
+    if (!dummy.enabled() || ctx.ret) return res;
+    const group = await groups.getByAccount(ctx.account.uid);
+    if (!group || !hasDummyMember(group)) return res;
+    const { group: healed } = await healDummyReady(group, ctx, true);
+    if (dummyCaptain(healed)) {
+      if (reqObj && reqObj.ready) await maybeAutoStart(healed, ctx);
+      else await cancelAutoStart(healed, ctx);
+    }
+    // Caller's own reply must show the dummy teammates ready too.
+    return groups.toGroupInfo(healed);
+  }
+};
+
+const groupStartHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.START, // 9
+  reqType: 'tcp.GroupStartReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    if (dummy.enabled()) {
+      const group = (reqObj && reqObj.group_id ? await groups.get(reqObj.group_id) : null)
+        || await groups.getByAccount(ctx.account.uid);
+      if (group && hasDummyMember(group)) {
+        // Already queued (e.g. dummy-captain auto-start): a second START
+        // would only refresh the queue join time and delay the match.
+        if (Number(group.state) === groups.STATE_MATCHMAKING && await anyRealQueued(group)) return {};
+        const { group: healed } = await healDummyReady(group, ctx, true);
+        await ensureGroupCapacity(healed, healed.members.length, ctx.account.uid, ctx);
+      }
+    }
+    return originalGroupHandler(EGroup.START)(reqObj, ctx);
+  }
+};
+
+const matchmakingGroupStartHandler = {
+  protocol: EProtocol.MATCHMAKING, // 3
+  subcmd: EMatchmaking.GROUPSTART, // 3
+  reqType: 'MatchmakingGroupStartReq',
+  resType: 'MatchmakingStartNtf',
+  resCmd: EMatchmaking.START_NTF, // 11, same as the original handler
+  async handler(reqObj, ctx) {
+    if (dummy.enabled()) {
+      const group = (reqObj && reqObj.group_id ? await groups.get(reqObj.group_id) : null)
+        || await groups.getByAccount(ctx.account.uid);
+      if (group && hasDummyMember(group)) {
+        if (Number(group.state) === groups.STATE_MATCHMAKING && await anyRealQueued(group)) {
+          // Already matching: answer the START_NTF without re-enqueueing.
+          return {
+            map_ids: Array.isArray(group.map_ids) && group.map_ids.length ? group.map_ids : [1],
+            game_mode: group.game_mode || 1,
+            difficulty: group.difficulty || 0,
+            match_mode: group.match_mode || 1,
+            avg_wait_time_sec: 15
+          };
+        }
+        const { group: healed } = await healDummyReady(group, ctx, true);
+        await ensureGroupCapacity(healed, healed.members.length, ctx.account.uid, ctx);
+        // The original handler prefers req.group_mode over the group's;
+        // a stale SOLO value would tag the match solo despite teammates.
+        if (reqObj && reqObj.group_mode != null
+          && groups.capacityForMode(reqObj.group_mode) < healed.members.length) {
+          reqObj.group_mode = modeForCapacity(healed.members.length);
+        }
+      }
+    }
+    const mod = require('./MatchmakingGroupStart'); // eslint-disable-line global-require
+    return mod.handler(reqObj, ctx);
+  }
+};
+
 module.exports = [
   likeMsgHandler,
   roomInviteHandler,
   groupInviteHandler,
   groupAcceptHandler,
-  groupJoinHandler
+  groupJoinHandler,
+  groupReadyHandler,
+  groupStartHandler,
+  matchmakingGroupStartHandler
 ];

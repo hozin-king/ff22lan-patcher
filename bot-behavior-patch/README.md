@@ -1,4 +1,4 @@
-# FF22LAN bot behavior patch — mobil, rush, emote
+# FF22LAN bot behavior patch — mobil, gaya campuran, LOS, jump shot, emote
 
 Analisis statis `libmatchserver.so` (Go arm64, simbol utuh, SHA-256
 `a7c0fd50093723d647ce43d346c9ab1a661e424cf7186f384d86890de137e567`,
@@ -41,18 +41,87 @@ Tetap berlaku (sengaja): `brPhase==2`, kendaraan hidup, kursi kosong,
 `vehNextAt` 14 detik sesudah keluar (`exitBRBotVehicle` 0x4f0d60),
 flag lokal `[sp,#0x5f]` di situs zone (arti belum dipastikan).
 
-## Bukti rush/flank
+## Gaya campuran + variasi skill per bot
 
 `brBotCombatMovement` (0x4eadf0): jarak tempur diinginkan shotgun 8,
-senjata close 11,5, Rusher 15, Anchor/RankPusher 32, lain 24 — bot
-berhenti mendekat dan strafe di jarak itu. Tabel `main.brBotStyles`
-(0xd040e0) asli role `[0,1,2,3,4,5,4,0]`: hanya 2/8 Rusher, 1/8 Flanker.
-`wantsBRBotFight` (0x4ea3d0) membatasi RankPusher/Clutch saat tim kecil.
+senjata close 11,5, Rusher 15, Anchor/camp 32, lain 24 — bot berhenti
+mendekat dan strafe di jarak itu. Tabel `main.brBotStyles` (0xd040e0,
+8 entri {role, oneTap, freestyle}, dipilih `idx%8` saat spawn; arch
+squad competitive dapat menimpa role, oneTap/freestyle tetap) asli:
+role `[0,1,2,3,4,5,4,0]`, oneTap 3/8, freestyle 2/8. oneTap = aim
+kepala ≤48 m + burst 1 + penyebut headshot dibelah dua — sumber utama
+headshot sakit.
 
-Patch: Rusher 15→11, lain 24→16, Anchor/RankPusher 32→20, speed
-approach/flank 5,5→6,0, role style menjadi `[0,2,2,3,0,5,4,0]`
-(Rusher 3/8, Flanker 2/8). Strafe/flank/crouch-peek/gloo-crouch sudah
-ada; jump tempur sukarela tidak ditemukan (`jumpFrac` terkait drop).
+Patch: jarak Rusher 15→11, lain 24→16, camp 32→26 (tetap terasa camp),
+speed approach/flank 5,5→6,0, jitter reaksi spawn
+0,85+0,05·(idx%7) → 0,72+0,11·(idx%7) (0,72–1,38), dan tabel style:
+
+| slot | role | oneTap | freestyle | rasa |
+|---|---|---|---|---|
+| 0 | 0 rush | – | – | pemula rush |
+| 1 | 1 rifler | – | – | pemula/normal |
+| 2 | 2 flank | – | ✓ | normal flank |
+| 3 | 4 camp | – | – | normal camp |
+| 4 | 0 rush | – | ✓ | pintar rush |
+| 5 | 2 flank | ✓ | – | pintar flank |
+| 6 | 3 camp | – | ✓ | pintar camp |
+| 7 | 5 clutch | ✓ | ✓ | brutal |
+
+Distribusi: rush 2/8, flank 2/8, camp 2/8, rifler 1/8, clutch 1/8;
+oneTap turun 3/8→2/8, freestyle naik 2/8→4/8. Siklus idx%8 (style),
+idx%7 (jitter), idx%5 (aggression) membuat kombinasi per bot bervariasi
+pseudo-random: campuran pemula/normal/pintar/brutal dalam satu match.
+
+## LOS pemilihan target
+
+`findBRBotTarget.func1` (0x53f250): skor = jarak +14 luar kerucut
+pandang +18 manusia −22 penyerang terakhir −12 style5 +35 terhalang
+segmen. Penalti 35 terlalu kecil: target jauh terhalang bisa menang
+atas target dekat jelas. Patch (byte diverifikasi disassembly):
+
+| situs | asli | patch |
+|---|---|---|
+| 0x53f600 penalti terhalang | 35 | **1000** (ldr pool 0x5c7a18) |
+| 0x53f3f4 aware dekat | 13,5 | 28 |
+| 0x53f3ec aware jongkok | 6,5 | 12 |
+| 0x53f56c bonus penyerang terakhir | 22 | 8 |
+| 0x53f584 bonus style5 | 12 | 6 |
+
+Target jelas mana pun kini selalu menang atas target terhalang; target
+terhalang tunggal tetap boleh dikejar (skor awal +Inf). Aware 28 m
+membuat bot menyadari musuh dekat di segala arah (bukan hanya kerucut
+pandang), jongkok tetap lebih sulit disadari (12 m).
+
+## Jump shot
+
+Tidak ada jump tempur bawaan. Cave wrapper membungkus 4 situs
+`bl stepBRBotLocomotion` di stepBRBots (0x4f5d14 waiting, 0x4f6474
+rescue, 0x4f77c8 reset, 0x4f7e88 combat) — bukan entry hook, agar
+jalur morestack Go tidak masuk wrapper dua kali. Mekanik aman:
+
+- Offset Y parabola `amp·4·u·(1−u)`, amp 0,9–1,3 m, durasi
+  0,55–0,75 dtk, ditambah **sesudah** locomotion dan dikurangi lagi
+  **sebelum** locomotion berikutnya. Wajib begitu: trace tanah
+  (`brWalkSurface`) hanya menerima permukaan −0,82..+0,64 m dari
+  pos.y; offset >0,82 m yang terbawa masuk locomotion membuat gerak
+  XZ gagal dan bot membeku melayang.
+- `vel.y` = turunan parabola `amp·4000·(1−2u)/durMs`; `physx` tetap 0,
+  jadi relay mengirim pos terangkat + vel.y apa adanya.
+- Trigger sesudah locomotion: `firing` + ada target + tidak jongkok/
+  kendaraan/physx; peluang per tick 3% rusher/freestyle, 1% lain
+  (burst menembak ±0,6–1,1 dtk ⇒ kira-kira 30–49% / 11–20% per burst),
+  cooldown 2,4–4,0 dtk sesudah mendarat.
+- State per bot dikemas di `jumpFrac` (+0x1b8, hanya dipakai drop
+  pesawat; CS meresetnya tiap ronde, prepare-plane menimpanya):
+  magic|cooldown|durasi|elapsed|baseY. Abort tanpa menggeser pos bila
+  physx/kendaraan berubah atau pos.y berpindah eksternal >0,35 m dari
+  baseY+offset (respawn/teleport/keluar kendaraan terdeteksi).
+- Tick tanpa locomotion (heal/gloo/skill) membekukan offset sesaat;
+  locomotion berikutnya melanjutkan/mengakhiri parabola dan pos.y
+  kembali ke tanah — glitch visual terbatas, bukan crash/stuck.
+
+**Belum uji perangkat**: apakah animasi klien menampilkan lompatan
+mulus dari pos/vel relay belum terbukti.
 
 ## Emote
 
@@ -61,7 +130,7 @@ cmd 369, payload 10 byte `[ent u32][emoteID u32][EffIdx u8][IsLooping u8]`,
 broadcast ke session manusia lain. Bot tidak punya session dan
 `bot.pl.Emotes` kosong (cosmetics spawn hanya skill/clothes/banner).
 
-Patch: hook 0x4f5dd4 (awal fake-fire waiting) → cave VA 0x592800 yang
+Patch: hook 0x4f5dd4 (awal fake-fire waiting) → cave VA 0x594600 yang
 mengirim payload cmd 369 yang sama via `sendVarAll(m,369,payload,10,10,1)`
 ke semua session manusia, emote ID bergilir per `idx%5` dari ID item
 terbukti server Node: 909000002, 909000014, 909000063, 909000085,
@@ -97,16 +166,20 @@ idempotent secara internal sebelum menulis output.
 
 ## Verifikasi yang sudah dijalankan (statis)
 
-- Patch binary asli dan `libmatchserver-combined.so` (training+lain):
-  keduanya OK, penerapan kedua byte-identik (`cmp`).
-- Diff vs asli: 155 byte dalam 21 grup — hanya situs terencana, cave
-  0x592800, 2 role style, dan phdr filesz/memsz 0x580580→0x583000.
-- Disassembly hasil patch (`llvm-objdump-23`) diperiksa di situs kendaraan,
-  desired-range, hook emote, dan syarat HP kendaraan; cave diverifikasi
-  kata per kata (bl → `sendVarAll` 0x51dc90, b balik → 0x4f5e28,
-  tabel ID benar).
-- Penolakan: byte situs dirusak → exit 1 dengan pesan situs; binary
-  terpotong → exit 1.
-- **Tidak ada klaim uji perangkat.** Yang perlu diuji Kas: bot waiting
-  room emote terlihat, bot BR lebih sering naik mobil dan rush, tidak
-  crash saat zone stage akhir / kendaraan rusak.
+- Rantai training+CS (`cs-patch/libmatchserver-training-cs.so`) →
+  perilaku → ranked pintar OK; dari binary asli juga OK; upgrade dari
+  final lama (cave emote saja + style lama) OK dan cave hasil identik.
+- Idempotent byte-identik (termasuk perilaku diterapkan lagi sesudah
+  ranked); pintar↔brutal bersih dua arah.
+- Disassembly hasil patch diperiksa: situs LOS (fmov 28/12/8/6, ldr
+  pool 1000), jitter, style table, 4 hook locomotion → wrapper, dan
+  seluruh wrapper jump (bl locomotion 0x4f3520, bl rand.Intn 0x1b2a10,
+  nol instruksi invalid di rentang kode cave).
+- Diff vs tahap CS hanya situs terencana + cave 0x594600 + style +
+  phdr filesz/memsz 0x584600→0x585000.
+- Penolakan: byte situs/cave dirusak dan binary terpotong → exit 1,
+  output tidak dibuat.
+- **Tidak ada klaim uji perangkat.** Yang perlu diuji Kas: emote
+  waiting room, bot lebih sering naik mobil, campuran gaya terasa,
+  target dekat jelas diprioritaskan, jump shot terlihat wajar dan bot
+  tidak membeku/melayang sesudahnya.

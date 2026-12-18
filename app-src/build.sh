@@ -27,17 +27,23 @@ if [ -d "$ROOT/server-patch/src" ]; then
     mkdir -p "$APP_SRC/assets/patch/ff22patch"
     cp -r "$ROOT/server-patch/src/." "$APP_SRC/assets/patch/ff22patch/"
     python3 - "$APP_SRC/assets/patch/ff22patch" <<'PYEOF'
-import os, sys
+import hashlib, os, sys
 base = sys.argv[1]
 rels = []
 for root, dirs, files in os.walk(base):
     for name in files:
-        rels.append(os.path.relpath(os.path.join(root, name), base))
+        rel = os.path.relpath(os.path.join(root, name), base)
+        if rel != "index.txt":
+            rels.append(rel)
 rels.sort()
+# Manifest v2: dex PatchOverlay fail-closed memverifikasi count+size+SHA-256
+# tiap berkas sebelum server dijalankan; format lama tanpa hash ditolak.
 with open(os.path.join(base, "index.txt"), "w") as fh:
+    fh.write("# ff22patch-manifest v2 count=%d\n" % len(rels))
     for rel in rels:
-        fh.write("%s=src/%s\n" % (rel, rel))
-print("overlay server: %d berkas + index.txt" % len(rels))
+        data = open(os.path.join(base, rel), "rb").read()
+        fh.write("%s=src/%s|%d|%s\n" % (rel, rel, len(data), hashlib.sha256(data).hexdigest()))
+print("overlay server: %d berkas + index.txt (manifest v2)" % len(rels))
 PYEOF
 fi
 
@@ -63,8 +69,8 @@ echo "== aapt2 link (manifest + resources + assets) =="
     "$BUILD/res.zip" \
     --min-sdk-version 26 \
     --target-sdk-version 34 \
-    --version-code 1 \
-    --version-name 1.0
+    --version-code 2 \
+    --version-name 2.1.0
 
 echo "== masukkan classes.dex =="
 python3 - "$BUILD/patcher-unsigned.apk" "$BUILD/dex/classes.dex" <<'PY'

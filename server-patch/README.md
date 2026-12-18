@@ -52,7 +52,8 @@ overlay aman dipasang permanen dan fitur cukup dinyalakan lewat env.
 | `GetMailList` / `ReadMail`, `GetScrollMarquee` | 3 mail dummy harian (tanpa lampiran; status baca/hapus tersimpan di pemanggil) + baris marquee dummy |
 | `GetRoomList` (HTTP) + TCP `ROOM/ROOMLIST` | 8 custom room dummy (BR/CS/TDM/Training/Lone Wolf) menyatu dengan room asli, filter `game_modes` |
 | TCP `ROOM/JOIN`, `ROOM/ROOMINFO`, `ROOM/INVITE` | masuk room dummy = room termaterialisasi berisi dummy (kepemilikan pindah ke pemain asli pertama agar START bisa); undang dummy ke room-mu = dummy ikut duduk; undang pemain asli = push `RoomInviteNtf` |
-| TCP `GROUP/INVITE`, `GROUP/ACCEPT`, `GROUP/JOIN` | undang dummy = dummy menerima masuk grupmu; terima undangan/join dummy = grup dummy (captain+rekan) termaterialisasi dan kamu masuk |
+| TCP `GROUP/INVITE`, `GROUP/ACCEPT`, `GROUP/JOIN` | undang dummy = dummy menerima masuk grupmu **dalam keadaan ready**; terima undangan/join dummy = grup dummy (captain+rekan) termaterialisasi dan kamu masuk |
+| TCP `GROUP/READY`, `GROUP/START`, `MATCHMAKING/GROUPSTART` | dummy selalu ready (termasuk menyembuhkan record lama yang belum ready); di grup kapten dummy, semua pemain asli ready = matchmaking mulai otomatis, un-ready = batal antre |
 
 Catatan: `GetClanWeekLeaderboardInfo` tidak diubah karena responsnya
 (`CSGetClanWeekLeaderboardInfoRes`) hanya berisi `main_key` +
@@ -131,9 +132,12 @@ Baru:
   stub generik.
 - `src/handlers/_dummy_activity.js` — inti simulasi sosial deterministik
   (like/friend request/undangan/berita/applicant/mail/marquee/room dummy).
-- `src/tcp/handlers/ZDummySocialTcp.js` — override TCP grup + invite room +
-  like-msg (awalan `Z` agar menang load-order dari `GroupOps.js`).
-- `tests/dummy.test.js`, `tests/dummy-social.test.js` — tes asap (opsional).
+- `src/tcp/handlers/ZDummySocialTcp.js` — override TCP grup (invite/accept/
+  join/ready/start) + matchmaking group-start + invite room + like-msg
+  (awalan `Z` agar menang load-order dari `GroupOps.js`/
+  `MatchmakingGroupStart.js`; handler aslinya tetap didelegasikan).
+- `tests/dummy.test.js`, `tests/dummy-social.test.js`,
+  `tests/dummy-lobby.test.js` — tes asap (opsional).
 
 Diubah (diff kecil, semua ter-gate `FF22_DUMMY` kecuali perbaikan field
 `clan_basic_info` di `GetPlayerPersonalShow` yang mundur-kompatibel):
@@ -200,6 +204,48 @@ Router juga diverifikasi memuat handler baru (447 handler terdaftar;
 `RequestJoinClan`, `GetRecommendedFriend` terdaftar dengan tipe yang benar,
 mengalahkan stub generik). ESLint tidak dijalankan: repo server tidak punya
 file konfigurasi ESLint.
+
+## Invite lobby: tombol siap/ready dummy (18 Des 2026)
+
+Akar masalah: `groups.accept()` server asli mendudukkan setiap joiner
+dengan `ready=false` — benar untuk pemain asli yang lalu menekan READY,
+tetapi dummy tidak punya klien, jadi dummy yang diundang ke grupmu
+selamanya belum siap dan tombol mulai kapten tidak pernah aktif.
+Sebaliknya, sesudah menerima undangan kapten dummy, pemain asli bisa
+ready tetapi tidak ada yang menekan START, jadi match tidak pernah mulai.
+
+Perbaikan di `ZDummySocialTcp.js` (semua ter-gate `FF22_DUMMY`, handler
+asli tetap didelegasikan untuk pemain asli/flag mati):
+
+- Undang dummy (`GROUP/INVITE`): dummy duduk langsung `ready=true`
+  sebelum `JOIN_NTF` pertama; undang ulang menyembuhkan record dummy
+  lama yang masih belum ready. Mengundang saat mode lobby SOLO/DUAL
+  memperbesar `group_mode` secukupnya (dulu ditolak `REACHMAXMEMBER`).
+- Terima undangan/join dummy (`GROUP/ACCEPT`/`JOIN`): kapten+rekan dummy
+  ready, pemain asli menekan READY sendiri; begitu semua pemain asli
+  ready, matchmaking mulai otomatis (antre party pemain asli saja,
+  `GROUP START_NTF` + `MATCHMAKING START_NTF`; jeda
+  `FF22_DUMMY_START_DELAY_MS`, bawaan 800 ms). Un-ready membatalkan antre.
+- `GROUP/READY`/`START` dan `MATCHMAKING/GROUPSTART` dengan rekan dummy:
+  ready dummy disembuhkan dulu, `group_mode` basi (SOLO padahal ada rekan)
+  dikoreksi, START berulang saat sudah antre tidak mengulang antre, dan
+  state matchmaking basi (antrean kosong) tidak mengunci ready/start.
+- Undang dummy ke custom room (`ROOM/INVITE`): dummy duduk ready di kursi
+  bebas terendah tim yang lebih kosong (dulu indeks kursi = jumlah
+  anggota, bisa tabrakan sesudah switch-seat/leave); undang ulang
+  menyembuhkan dummy room yang belum ready.
+
+Dummy tetap tidak mendapat handoff match (tidak ada baris akun); kursi
+mereka di dalam match diisi bot match server, sama seperti sebelumnya.
+Belum diuji di perangkat: yang terbukti level handler + antrean
+matchmaker + push notifikasi di salinan rakitan.
+
+```text
+$ FF22_DUMMY=1 node tests/dummy-lobby.test.js
+dummy-lobby.test.js: ALL PASS
+  invite-ready=1 solo-grow=1 host-start=1 accept-ready-autostart=1 unready-cancel=1 join-autostart=1 groupstart-heal=1 room-ready-seat=1 flag-off=1
+# seluruh suite overlay (8 file tes) lolos bersama di salinan rakitan yang sama
+```
 
 ## Mode Lone Wolf (audit mode 18 Des 2026)
 
