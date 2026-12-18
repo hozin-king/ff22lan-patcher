@@ -5,7 +5,9 @@ Patch libmatchserver.so (Go arm64, simbol utuh) secara per-gerbang:
 flag BR global TIDAK dinyalakan; gerbang spawn/step/relay/join/equip
 dibuka untuk training|BR, brPhase dipaksa 2 hanya lokal di
 step/relay/equip, damage dua arah dibuka, respawn bot ditangani cave,
-navigasi Bermuda diganti direct-steer + ground konstan training.
+navigasi Bermuda diganti jaringan titik respawn training: Y lantai dari
+titik terdekat, segmen LOS/jalan yang jauh dari jaringan titik aman
+ditolak (tidak tembus dinding/cover), bot maks 20.
 
 Cave code ditaruh di padding nol sesudah .text (VA 0x590600) dan
 LOAD R E diperluas filesz/memsz 0x580580 -> 0x582600.
@@ -102,6 +104,11 @@ class Asm:
     def addshift(self, rd, rn, rm, sh):
         self.emit(0x8B000000 | (rm << 16) | (sh << 10) | (rn << 5) | rd)
     def fmovd(self, rd, rn): self.emit(0x1E604000 | (rn << 5) | rd)
+    def faddd(self, rd, rn, rm): self.emit(0x1E602800 | (rm << 16) | (rn << 5) | rd)
+    def fsubd(self, rd, rn, rm): self.emit(0x1E603800 | (rm << 16) | (rn << 5) | rd)
+    def fmuld(self, rd, rn, rm): self.emit(0x1E600800 | (rm << 16) | (rn << 5) | rd)
+    def fcmpd(self, rn, rm): self.emit(0x1E602020 | (rm << 16) | (rn << 5))
+    def fabsd(self, rd, rn): self.emit(0x1E60C000 | (rn << 5) | rd)
     def adrp(self, rd, addr):
         imm = ((addr & ~0xFFF) - (self.pc & ~0xFFF)) >> 12
         self.emit(0x90000000 | ((imm & 3) << 29) | (((imm >> 2) & 0x7FFFF) << 5) | rd)
@@ -209,11 +216,11 @@ def build_cave():
     phase_force('phase_admit_later', 2, 0, 0x51cbac)
     phase_force('phase_takeover', 2, 0, 0x5224b4)
 
-    # --- cap jumlah bot training: total entity maks 5 ---
+    # --- cap jumlah bot training: total entity maks 21 (20 bot) ---
     a.label('spawn_cap')                  # ganti cmp x1,#60 di 0x4eb8d4
     a.ldrb(16, 0, 0x410)
     a.tbz(16, 0, 'spawn_cap_br')
-    a.movx(3, 5)
+    a.movx(3, 21)
     a.emit(0xEB03003F)                    # cmp x1,x3
     a.b(0x4eb8dc)                         # csel x1,x3,x1,gt
     a.label('spawn_cap_br')
@@ -243,23 +250,161 @@ def build_cave():
         a.movr(0, 31)
         a.ret()
 
-    def ret_ground():
-        a.ldrdlit(0, 'const_ground_y')
+    # --- helper jaringan titik aman training ---
+    # nearest_pt(d0=x, d1=z) -> d0=y titik terdekat, d1=jarak2 XZ.
+    # 42 titik respawn adalah posisi lantai terbukti di semua level
+    # training (8.61/9.24/9.61/10.04/12.83); Y konstan lama membuat
+    # bot melayang/terkubur dan LOS selalu jelas menembus dinding.
+    a.label('nearest_pt')
+    a.fmovd(16, 0)                        # x
+    a.fmovd(17, 1)                        # z
+    a.ldrdlit(18, 'const_big')            # best dist2
+    a.ldrdlit(19, 'const_ground_y')       # best y
+    a.adrp(16, RESPAWN_POINTS)
+    a.addi(16, 16, RESPAWN_POINTS & 0xFFF)
+    a.ldp(17, 18, 16, 0)                  # ptr, len
+    a.movx(19, 0)                         # i
+    a.label('nearest_loop')
+    a.emit(0xEB12027F)                    # cmp x19,x18
+    a.bcond(0xA, 'nearest_done')          # b.ge
+    a.addshift(20, 17, 19, 3)
+    a.addshift(20, 20, 19, 4)             # &titik[i]
+    a.ldrd(20, 20, 0)
+    a.fsubd(20, 20, 16)
+    a.fmuld(20, 20, 20)
+    a.addshift(21, 17, 19, 3)
+    a.addshift(21, 21, 19, 4)
+    a.ldrd(21, 21, 16)
+    a.fsubd(21, 21, 17)
+    a.fmuld(21, 21, 21)
+    a.faddd(20, 20, 21)                   # dist2
+    a.fcmpd(20, 18)
+    a.bcond(0x2, 'nearest_next')          # b.hs: tidak lebih dekat
+    a.fmovd(18, 20)
+    a.addshift(21, 17, 19, 3)
+    a.addshift(21, 21, 19, 4)
+    a.ldrd(19, 21, 8)                     # best y
+    a.label('nearest_next')
+    a.addi(19, 19, 1)
+    a.b('nearest_loop')
+    a.label('nearest_done')
+    a.fmovd(0, 19)
+    a.fmovd(1, 18)
+    a.ret()
+
+    # seg_blocked(d0..d2=from, d3..d5=to) -> x0=1 bila segmen jauh
+    # dari jaringan titik aman (menembus bangunan/dinding) atau beda
+    # lantai jauh. Sampel titik tengah + seperempat.
+    a.label('seg_blocked')
+    a.frame(0x50)
+    for i, off in enumerate((0x48, 0x40, 0x38, 0x30, 0x28, 0x20)):
+        a.strd(i, SP, off)
+    # beda lantai: |from.y-to.y|>2.5 dan jarak XZ>36 -> blocked
+    a.ldrd(0, SP, 0x40)
+    a.ldrd(1, SP, 0x28)
+    a.fsubd(0, 0, 1)
+    a.fabsd(0, 0)
+    a.ldrdlit(1, 'const_dy')
+    a.fcmpd(0, 1)
+    a.bcond(0x9, 'seg_samples')           # b.ls
+    a.ldrd(0, SP, 0x48)
+    a.ldrd(1, SP, 0x30)
+    a.fsubd(0, 0, 1)
+    a.fmuld(0, 0, 0)
+    a.ldrd(1, SP, 0x38)
+    a.ldrd(2, SP, 0x20)
+    a.fsubd(1, 1, 2)
+    a.fmuld(1, 1, 1)
+    a.faddd(0, 0, 1)
+    a.ldrdlit(1, 'const_far2')
+    a.fcmpd(0, 1)
+    a.bcond(0x8, 'seg_yes')               # b.hi
+    a.label('seg_samples')
+    for tag, num in (('q1', 1), ('mid', 2), ('q3', 3)):
+        # sampel = from + (to-from)*num/4
+        a.ldrd(0, SP, 0x48)
+        a.ldrd(1, SP, 0x30)
+        a.fsubd(1, 1, 0)
+        a.ldrdlit(2, 'const_q%d' % num)
+        a.fmuld(1, 1, 2)
+        a.faddd(0, 0, 1)                  # x sampel
+        a.ldrd(1, SP, 0x38)
+        a.ldrd(2, SP, 0x20)
+        a.fsubd(2, 2, 1)
+        a.ldrdlit(3, 'const_q%d' % num)
+        a.fmuld(2, 2, 3)
+        a.faddd(1, 1, 2)                  # z sampel
+        a.bl('nearest_pt')                # d1=jarak2
+        a.ldrdlit(2, 'const_net2')
+        a.fcmpd(1, 2)
+        a.bcond(0x8, 'seg_yes')           # b.hi: jauh dari jaringan
+    a.movr(0, 31)
+    a.unframe(0x50)
+    a.ret()
+    a.label('seg_yes')
+    a.movx(0, 1)
+    a.unframe(0x50)
+    a.ret()
+
+    def seg_body():
+        a.b('seg_blocked')
+    nav_entry('nav_segment_blocked', 0x4fceb0, seg_body)
+    nav_entry('nav_walk_blocked', 0x4fd300, seg_body)
+    nav_entry('nav_wall_between', 0x4fd520, seg_body)
+
+    def point_body():                     # pos d0..d2
+        a.fmovd(1, 2)
+        a.frame(0x20)
+        a.bl('nearest_pt')
+        a.ldrdlit(2, 'const_net2')
+        a.fcmpd(1, 2)
+        a.bcond(0x8, 'point_yes')
+        a.movr(0, 31)
+        a.unframe(0x20)
         a.ret()
-
-    nav_entry('nav_segment_blocked', 0x4fceb0, ret_false)
-    nav_entry('nav_walk_blocked', 0x4fd300, ret_false)
-    nav_entry('nav_point_blocked', 0x4fc710, ret_false)
-    nav_entry('nav_wall_between', 0x4fd520, ret_false)
-    nav_entry('nav_cover', 0x4fefb0, ret_false)      # ok=false, pos bot tetap
-    nav_entry('nav_ground_y', 0x4fc610, ret_ground)
-    nav_entry('nav_ground_y_from', 0x4fc690, ret_ground)
-
-    def trace_body():                     # (toX, 8.61, toZ, ok=true)
-        a.fmovd(0, 3)
-        a.ldrdlit(1, 'const_ground_y')
-        a.fmovd(2, 4)
+        a.label('point_yes')
         a.movx(0, 1)
+        a.unframe(0x20)
+        a.ret()
+    nav_entry('nav_point_blocked', 0x4fc710, point_body)
+    nav_entry('nav_cover', 0x4fefb0, ret_false)      # ok=false, pos bot tetap
+
+    def ground_body():                    # (x=d0, z=d1) -> y titik terdekat
+        a.frame(0x20)
+        a.bl('nearest_pt')
+        a.unframe(0x20)
+        a.ret()
+    nav_entry('nav_ground_y', 0x4fc610, ground_body)
+    nav_entry('nav_ground_y_from', 0x4fc690, ground_body)
+
+    def trace_body():                     # (m,from d0-2,toX d3,toZ d4)
+        a.frame(0x50)
+        a.strd(0, SP, 0x48)
+        a.strd(1, SP, 0x40)
+        a.strd(2, SP, 0x38)
+        a.strd(3, SP, 0x30)
+        a.strd(4, SP, 0x28)
+        a.fmovd(5, 4)                     # to.z
+        a.fmovd(4, 1)                     # to.y=from.y (cek XZ saja)
+        # d3=to.x sudah; seg_blocked(from,to)
+        a.bl('seg_blocked')
+        a.cmpi(0, 0)
+        a.bcond(0x1, 'trace_blocked')     # b.ne
+        a.ldrd(0, SP, 0x30)               # toX
+        a.ldrd(1, SP, 0x28)               # toZ
+        a.bl('nearest_pt')                # d0=y lantai tujuan
+        a.fmovd(1, 0)
+        a.ldrd(0, SP, 0x30)
+        a.ldrd(2, SP, 0x28)
+        a.movx(0, 1)                      # ok=true
+        a.unframe(0x50)
+        a.ret()
+        a.label('trace_blocked')
+        a.ldrd(0, SP, 0x48)               # tetap di from, ok=false
+        a.ldrd(1, SP, 0x40)
+        a.ldrd(2, SP, 0x38)
+        a.movr(0, 31)
+        a.unframe(0x50)
         a.ret()
     nav_entry('nav_trace_walk', 0x4fd960, trace_body)
 
@@ -331,8 +476,8 @@ def build_cave():
     a.addshift(2, 2, 1, 3)
     a.ldrx(2, 2, 0)
     a.strx(2, SP, 0x30)                   # bot
-    # posisi = titik[(i*7+3)%42]; i<4 sehingga tanpa modulo
-    a.movx(16, 7)
+    # posisi = titik[i*2+3]; i<20 sehingga maks 41, tersebar 42 titik
+    a.movx(16, 2)
     a.mulx(0, 1, 16)
     a.addi(0, 0, 3)
     a.adrp(16, RESPAWN_POINTS)
@@ -541,6 +686,13 @@ def build_cave():
     data_double('const_face_x', FACE_TARGET[0])
     data_double('const_face_y', FACE_TARGET[1])
     data_double('const_face_z', FACE_TARGET[2])
+    data_double('const_big', 1e18)
+    data_double('const_net2', 81.0)       # 9 m dari titik aman
+    data_double('const_dy', 2.5)
+    data_double('const_far2', 36.0)       # 6 m
+    data_double('const_q1', 0.25)
+    data_double('const_q2', 0.5)
+    data_double('const_q3', 0.75)
 
     # resolve manual agar data 8-byte ikut
     out = bytearray()

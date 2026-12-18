@@ -129,3 +129,15 @@ Batas jujur:
 - Belum uji perangkat. Terverifikasi lokal: byte asli 34 situs,
   disassembly cave + situs hasil patch, phdr, idempotent (jalan dua
   kali = file sama), binary rusak ditolak, ukuran file tidak berubah.
+
+## v2 (18 Des 2026): 20 bot + anti-tembus jaringan titik aman
+
+Cap total entity 21 (20 bot, tersebar titik i*2+3 dari 42 titik
+respawn). Navigasi tidak lagi Y konstan 8.61 + LOS selalu jelas:
+ground Y dari titik respawn terdekat (semua lantai 8.61-12.83),
+segment/walk/wall/point blocked menolak segmen yang sampelnya
+>9 m dari jaringan 42 titik aman atau beda lantai >2.5 m, trace
+walk menolak langkah menembus dan mengembalikan Y lantai tujuan.
+Batas jujur: ini aproksimasi jaringan titik, bukan collider asli
+map Training (server tidak punya data collider Training); cover
+kecil di dekat titik aman masih bisa tertembus. Belum uji perangkat.

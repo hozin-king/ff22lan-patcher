@@ -1,4 +1,4 @@
-# ff22patch-manifest v2 count=56
+# ff22patch-manifest v2 count=57
 events/index.js=src/events/index.js|34860|0eeafefb5d07818cd55d7f9c51c683276ea96e718d3c7217b33f60ed8ac55342
 handlers/ApproveJoinClanApplication.js=src/handlers/ApproveJoinClanApplication.js|1397|392f3c6b78512b382d9a644877f14060be24fbdfc7da1fc3c5bca1ee4619632b
 handlers/CSRanked.js=src/handlers/CSRanked.js|4140|72b1296cc78b8ca25723151f51ec71613b43e648621ddb47dbcb572f17d06100
@@ -33,6 +33,7 @@ handlers/_dummy.js=src/handlers/_dummy.js|18439|7b062b036ea66733b0424c09aa00ddfb
 handlers/_dummy_activity.js=src/handlers/_dummy_activity.js|31949|8f1f851be898d3d0996c4f6aa771d768a1a4fc32e997f25426e95b6724634ec9
 handlers/_evo.js=src/handlers/_evo.js|9519|363fbec516d45b5d8a78315c57af664fcbe2e52af4cdd967edce624e072c41cc
 routes/eventsWeb.js=src/routes/eventsWeb.js|11093|68f96ef219e3100f5e0cfb74f8a98199c5949d4b7339fc64c38a21112f88ee91
+routes/version.js=src/routes/version.js|3820|d0a49953ca2dcda7c63555b53c6b2cbbf1efc327cf433c8cf35c948e52be2444
 servers/tcp.js=src/servers/tcp.js|2738|3bad78083cf91249259de8bc18a854ecb632384c1ccb290298b4f85d7675f5b4
 tcp/_dummyChat.js=src/tcp/_dummyChat.js|27821|d014dddb78dc2efefe6945e8eeea3c4fa692e76a86afbe33b3724b1e9eba4f94
 tcp/_friendChat.js=src/tcp/_friendChat.js|14577|cfa55c0fce0d73e50f208126ddd91a3ab3f6a409f405a12a9a42301e866a748b

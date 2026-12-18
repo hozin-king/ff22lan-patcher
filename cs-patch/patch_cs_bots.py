@@ -71,7 +71,7 @@ CAVE_SIZE = 0x2000
 TRAIN_CAVE_OFF = 0x580600
 TRAIN_CAVE_SIZE = 0x2000
 TRAIN_CAVE_SHA256 = (
-    'c44c00eb23ef2d675c24e3d52bfc21c6b7d514cd44a68309b53227ad45ed4101')
+    '027f8b9f5a56b78709d0703d28a74bf68fbf93c9d9a37d90660992c415efb318')
 ZERO_SHA256 = (
     '9f1dcbc35c350d6027f98be0f5c8b43b42ca52b7604459c0c42be3aa88913d47')
 PHDR3_OFF = 0xe8
@@ -105,10 +105,10 @@ TRAIN_LABEL = dict(
     phase_step=0x5906b8, phase_relay=0x5906d0,
     phase_admit_first=0x5906e8, phase_admit_later=0x590700,
     phase_takeover=0x590718, spawn_cap=0x590730,
-    nav_roam=0x590840, nav_zone_goal=0x5908b0,
+    nav_roam=0x590ac8, nav_zone_goal=0x590b38,
     # Label nav training (target cabang TRAIN_SITES di bawah):
-    nav_ground_y=0x5907d8, nav_ground_y_from=0x5907f0,
-    nav_trace_walk=0x590808, nav_eject=0x59082c,
+    nav_ground_y=0x5909d4, nav_ground_y_from=0x590a00,
+    nav_trace_walk=0x590a2c, nav_eject=0x590ab4,
 )
 
 # Situs patch training: VA -> (byte asli hex, kata hasil training).
@@ -116,21 +116,21 @@ TRAIN_LABEL = dict(
 TRAIN_SITES = {
     0x4eb8b0: ('01845039', 0x14029358), 0x4eb8d4: ('3ff000f1', 0x14029397),
     0x4eb8f4: ('028c5039', 0x14029396), 0x4ec600: ('02845039', 0x1402901c),
-    0x4ec810: ('03845039', 0x14028f9c), 0x4efd24: ('238041fd', 0x140282ff),
-    0x4f0180: ('900b40f9', 0x140281b0), 0x4f04e0: ('900b40f9', 0x140280f4),
+    0x4ec810: ('03845039', 0x14028f9c), 0x4efd24: ('238041fd', 0x140283a1),
+    0x4f0180: ('900b40f9', 0x14028252), 0x4f04e0: ('900b40f9', 0x14028196),
     0x4f4b5c: ('06845039', 0x14026ecd), 0x4f4cac: ('06a45039', 0x14026e83),
     0x4f9d74: ('06845039', 0x14025a2f), 0x4f9e98: ('87a45039', 0x14025a0e),
-    0x4fc610: ('900b40f9', 0x14025072), 0x4fc690: ('900b40f9', 0x14025058),
-    0x4fc710: ('900b40f9', 0x14025020), 0x4fceb0: ('900b40f9', 0x14024e2c),
-    0x4fd300: ('900b40f9', 0x14024d1e), 0x4fd520: ('900b40f9', 0x14024ca2),
-    0x4fd960: ('900b40f9', 0x14024baa), 0x4fde60: ('900b40f9', 0x14024a73),
-    0x4fefb0: ('900b40f9', 0x14024604), 0x500d00: ('e3031faa', 0x92800003),
+    0x4fc610: ('900b40f9', 0x140250f1), 0x4fc690: ('900b40f9', 0x140250dc),
+    0x4fc710: ('900b40f9', 0x14025097), 0x4fceb0: ('900b40f9', 0x14024ea0),
+    0x4fd300: ('900b40f9', 0x14024d91), 0x4fd520: ('900b40f9', 0x14024d0e),
+    0x4fd960: ('900b40f9', 0x14024c33), 0x4fde60: ('900b40f9', 0x14024b15),
+    0x4fefb0: ('900b40f9', 0x14024683), 0x500d00: ('e3031faa', 0x92800003),
     0x51b204: ('02845039', 0x1401d50f), 0x51b220: ('02a45039', 0x1401d532),
-    0x51c100: ('02845039', 0x1401d140), 0x51c1ec: ('a93dff97', 0x9401d1d9),
+    0x51c100: ('02845039', 0x1401d140), 0x51c1ec: ('a93dff97', 0x9401d27b),
     0x51cb8c: ('02845039', 0x1401ceb1), 0x51cba8: ('02a45039', 0x1401ced6),
     0x51d74c: ('01845039', 0x1401cbb5), 0x522494: ('02845039', 0x1401b873),
     0x5224b0: ('02a45039', 0x1401b89a), 0x52d018: ('a60300b4', 0xb4000106),
-    0x52d01c: ('870300b4', 0xb40000e7), 0x52d498: ('e7fbffb4', 0xb431b0c7),
+    0x52d01c: ('870300b4', 0xb40000e7), 0x52d498: ('e7fbffb4', 0xb431c507),
 }
 SHARED_SITES = {
     0x4eb8b0, 0x4eb8d4, 0x4ec600, 0x4ec810, 0x4f0180, 0x4f04e0,
