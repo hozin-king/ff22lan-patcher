@@ -21,6 +21,7 @@ const { getBus } = require('../../bus/instance');
 const { getRepo } = require('../../db/repo');
 const roomops = require('../_roomops');
 const dummy = require('../../handlers/_dummy');
+const { petLogFields } = require('../../handlers/_skillLoadout');
 
 const ROOM_MATCH_MODE = roomops.ROOM_MATCH_MODE; // 3 = CUSTOM ROOM (IsCustomRoom); NOT 6 (ranked CS)
 
@@ -144,6 +145,14 @@ async function handler(reqObj, ctx) {
           if (stamped) memberAddr = matchmaker.staticAddr(stamped);
         } catch (_) { /* starter address stands */ }
       }
+      // Token handoff log (ids only): buildPrepareToken inside pushSuss
+      // carries pet_id/pet_skin_id/pet_skill_id in the signed claims for
+      // every mode; this proves which pet entered the custom/Lone Wolf
+      // handoff without logging the token itself.
+      ctx.logger.info(
+        `[pet] handoff uid=${m.account_id} match=${matchId} `
+        + `game_mode=${room.game_mode} ` + petLogFields(account)
+      );
       roomops.pushSuss(account, room, matchId, memberAddr, m);
       handedOff += 1;
     }

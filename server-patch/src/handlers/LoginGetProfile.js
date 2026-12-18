@@ -11,8 +11,10 @@ const {
   isUnlockAll,
   normalizeAccountLoadout,
   ownedSkillIds,
+  petLogFields,
   profilesOf,
-  selectedPetInfo
+  selectedPetInfo,
+  wirePetInfo
 } = require('./_skillLoadout');
 
 async function accountFromToken(ctx) {
@@ -34,12 +36,18 @@ async function handleLoginGetProfile(reqObj, ctx) {
     .filter((p) => !BLOCKED_AVATARS.has(Number(p && p.avatar_id)))
     .map(buildAvatarProfile);
   const pet = selectedPetInfo(account);
+  if (ctx.logger) {
+    ctx.logger.info(
+      `[pet] LoginGetProfile uid=${account.uid} ` + petLogFields(account)
+    );
+  }
   return {
     profile_res: { profiles },
     skill_res: { account_id: account.uid, skills: ownedSkillIds(account) },
-    pet_info: pet || {
+    pet_info: wirePetInfo(pet) || {
       id: 0, name: '', level: 0, exp: 0, is_selected: false,
-      skin_id: 0, actions: [], skills: [], selected_skill_id: 0
+      skin_id: 0, skin_id_proto: 0, actions: [], skills: [],
+      selected_skill_id: 0
     }
   };
 }

@@ -328,6 +328,77 @@ function grant(account, id, cnt = 1) {
   assert.strictEqual(room.members[0].selected_pet_id, 1300000001,
     'room member record pet');
 
+  // --- pet display: wire shape, group sync, profile, token, deselect ---
+  // tcp.PetInfo (skin_id=5) vs proto.PetInfo (is_selected=5, skin_id=6,
+  // selected_skill_id=9): the encoded bytes must carry BOTH layouts, or
+  // is_selected/selected_skill_id are silently dropped by the encoder.
+  const wireList = roundTrip('CSGetPetListRes', petList);
+  const wirePet = wireList.pets.find((p) => p.id === 1300000001);
+  assert.strictEqual(wirePet.skin_id, 1310000004,
+    'wire field5 = skin (tcp layout / proto is_selected marker)');
+  assert.strictEqual(wirePet.skin_id_proto, 1310000004,
+    'wire field6 = skin (proto layout)');
+  assert.strictEqual(wirePet.selected_skill_id, 12345,
+    'wire field9 = selected pet skill (proto layout)');
+  const wireLogin = roundTrip('LoginProfileRes', loginProfile);
+  assert.strictEqual(wireLogin.pet_info.id, 1300000001, 'login pet wire id');
+  assert.strictEqual(wireLogin.pet_info.skin_id_proto, 1310000004,
+    'login pet wire skin field6');
+  assert.strictEqual(wireLogin.pet_info.selected_skill_id, 12345,
+    'login pet wire skill field9');
+
+  // Profile/show card pet_info (field 8) was never filled.
+  const personalShow = require('../src/handlers/GetPlayerPersonalShow');
+  const showRes = await personalShow.handler(
+    { account_id: uid }, freshCtx(uid));
+  assert.strictEqual(showRes.pet_info.id, 1300000001,
+    'personal show pet_info filled');
+  assert.strictEqual(
+    roundTrip('AccountPersonalShowInfo', showRes).pet_info.skin_id_proto,
+    1310000004, 'personal show pet wire skin');
+
+  // Token pet loadout in every mode (BR/CS/Lone Wolf/Training/custom):
+  // the signed claims are the only pet path into the match handoff.
+  for (const [name, mode] of modes) {
+    const c = tokenClaims(matchmaker.buildPrepareToken(
+      player.getById(uid), 9006, 1, mode));
+    assert.strictEqual(c.show.pet_id, 1300000001, `${name} token pet_id`);
+    assert.strictEqual(c.show.pet_skin_id, 1310000004,
+      `${name} token pet_skin_id`);
+    assert.strictEqual(c.show.pet_skill_id, 12345,
+      `${name} token pet_skill_id`);
+    assert.strictEqual(c.pet.id, 1300000001, `${name} token pet record`);
+  }
+
+  // Group snapshot sync: deselect + reselect over HTTP must reach the
+  // lobby group member record (it was frozen at create/join), and an
+  // explicit deselect must stick instead of resurrecting from the legacy
+  // selected_pet_id field.
+  await selectPet.handler(
+    { pet_id: 1300000001, is_selected: false }, freshCtx(uid));
+  stored = player.getById(uid);
+  assert.strictEqual(stored.selected_pet_id || 0, 0,
+    'deselect sticks in stored account');
+  assert.strictEqual(stored.pet_state.selected_pet_id, 0,
+    'deselect sticks in pet_state');
+  let groupNow = await groups.getByAccount(uid);
+  assert.strictEqual(
+    groups.toMemberInfo(groupNow.members[0], [1]).pet_info, undefined,
+    'group member pet cleared on deselect');
+  const noPetLogin = await loginGetProfile.handler({}, freshCtx(uid));
+  assert.strictEqual(noPetLogin.pet_info.id, 0,
+    'login pet empty after deselect');
+  await selectPet.handler(
+    { pet_id: 1300000001, is_selected: true }, freshCtx(uid));
+  groupNow = await groups.getByAccount(uid);
+  const memberPet = groups.toMemberInfo(groupNow.members[0], [1]).pet_info;
+  assert.strictEqual(memberPet.id, 1300000001,
+    'group member pet refreshed on reselect');
+  assert.strictEqual(memberPet.skin_id, 1310000004,
+    'group member pet skin refreshed');
+  assert.strictEqual(memberPet.name, 'Bimo',
+    'group member pet name refreshed');
+  roundTrip('tcp.GroupInfo', groups.toGroupInfo(groupNow));
 
   // --- lobby echoes must not resurrect stale/zero skill slots ----------
   // Stock Choose*/ChangeClothes/ChooseLoadout returned selected_items

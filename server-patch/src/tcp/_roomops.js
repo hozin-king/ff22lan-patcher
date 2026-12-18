@@ -25,6 +25,7 @@
  *     (the room record keeps the last match_id/server_addr from START).
  */
 
+const logger = require('../logger');
 const { ECustomRoom, ECustomRoomErr } = require('./protocol');
 const rooms = require('./rooms');
 const matchmaker = require('./matchmaker');
@@ -251,8 +252,11 @@ function pushSuss(account, room, matchId, serverAddr, member) {
     match_mode: ROOM_MATCH_MODE, difficulty: 0,
     group_mode: Number(room.group_mode || 0)
   });
+  const team = isSpec ? 0 : (member && member.group_id) || 0;
+  const groupMode = Number(room.game_mode) !== 1 && !Number(room.group_mode)
+    ? 3 : Number(room.group_mode || 0);
   const prepareToken = matchmaker.buildPrepareToken(
-    tokenAccount, matchId, isSpec ? 0 : (member && member.group_id) || 0, mode);
+    tokenAccount, matchId, team, mode);
   rooms.pushToAccount(account.uid || account.account_id, ECustomRoom.MATCHMAKINGSUSS_NTF,
     'MatchmakingSussNtf', {
       match_id: matchId,
@@ -263,14 +267,28 @@ function pushSuss(account, room, matchId, serverAddr, member) {
       map_id: mode.map_id,
       game_mode: mode.game_mode,
       // Same normalisation as the prepare token: non-BR modes agree on 3.
-      group_mode: Number(room.game_mode) !== 1 && !Number(room.group_mode)
-        ? 3 : Number(room.group_mode || 0),
+      group_mode: groupMode,
       match_mode: ROOM_MATCH_MODE,
       level_visual_style: room.level_visual_style || 0,
       difficulty: 0,
       use_cache: false,
       first_login: false
     });
+  // Explicit handoff line (never token/secret), joinable against the
+  // match server's waiting-island join/countdown/alive logs.
+  const uid = account.uid || account.account_id;
+  if (Number(mode.game_mode) === 1) {
+    logger.info(`[room] waiting-island room-handoff phase=waiting-join room=${room.id} `
+      + `match=${matchId} uid=${uid} role=${isSpec ? 'spectator' : 'member'} `
+      + `map=${mode.map_id} game=${mode.game_mode} match_mode=${ROOM_MATCH_MODE} `
+      + `group=${groupMode} team=${team} addr=${serverAddr} `
+      + `countdownSec=30 alive=pending-join`);
+  } else {
+    logger.info(`[room] handoff phase=waiting-join room=${room.id} `
+      + `match=${matchId} uid=${uid} role=${isSpec ? 'spectator' : 'member'} `
+      + `map=${mode.map_id} game=${mode.game_mode} match_mode=${ROOM_MATCH_MODE} `
+      + `group=${groupMode} team=${team} addr=${serverAddr}`);
+  }
 }
 
 module.exports = {

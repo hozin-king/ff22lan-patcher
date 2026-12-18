@@ -16,6 +16,7 @@ const { ensureAccountRankSeason, normalizeAccountRank } = require('../db/rank');
 const { aggregateTCStats } = require('../db/profile');
 const { requireAccount, buildAccountInfoBasic, buildSocialInfo } = require('./_shared');
 const dummy = require('./_dummy');
+const rich = require('./_richtext');
 
 async function resolveTargetAccount(reqObj, account) {
   const targetId = Number(reqObj && reqObj.account_id) || Number(account.uid);
@@ -35,7 +36,7 @@ async function handleGetPlayerBriefInfo(reqObj, ctx) {
   const acc = await resolveTargetAccount(reqObj, account);
   return {
     basic_info: buildAccountInfoBasic(acc),
-    social_info: buildSocialInfo(acc)
+    social_info: rich.decorateSocialInfo(buildSocialInfo(acc), acc)
   };
 }
 
@@ -114,7 +115,7 @@ async function handleUpdateSocialBasicInfo(reqObj, ctx) {
   }
   if (reqObj && reqObj.mode_prefer != null) next.mode_prefer = Number(reqObj.mode_prefer) || 0;
   if (reqObj && typeof reqObj.signature === 'string') {
-    next.signature = reqObj.signature.slice(0, 120);
+    next.signature = rich.stripRichText(reqObj.signature).slice(0, 120);
   }
   if (reqObj && reqObj.rank_show != null) next.rank_show = Number(reqObj.rank_show) || 0;
 
@@ -123,7 +124,7 @@ async function handleUpdateSocialBasicInfo(reqObj, ctx) {
     await ctx.savePlayer();
   }
 
-  const info = buildSocialInfo(account);
+  const info = rich.decorateSocialInfo(buildSocialInfo(account), account);
   ctx.logger.info(`[profile] UpdateSocialBasicInfo uid=${account.uid} lang=${info.language} sig="${info.signature}"`);
   return { info };
 }

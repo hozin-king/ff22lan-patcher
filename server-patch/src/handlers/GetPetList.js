@@ -10,7 +10,9 @@ const {
   buildPetInfo,
   isUnlockAll,
   normalizePetState,
-  petRecord
+  petLogFields,
+  petRecord,
+  wirePetInfo
 } = require('./_skillLoadout');
 
 function ownedPetAndSkinIds(account) {
@@ -36,12 +38,12 @@ function ownedPetAndSkinIds(account) {
 function buildPetList(account) {
   const state = normalizePetState(account);
   const owned = ownedPetAndSkinIds(account);
-  const pets = owned.pets.map((id) => buildPetInfo(account, id));
+  const pets = owned.pets.map((id) => wirePetInfo(buildPetInfo(account, id)));
   const selectedSkinIds = new Set(
-    pets.map((pet) => Number(pet.skin_id || 0)).filter(Boolean)
+    pets.map((pet) => Number(pet.skin_id_proto || 0)).filter(Boolean)
   );
   const skins = owned.skins.map((skinId) => {
-    const owner = pets.find((pet) => Number(pet.skin_id || 0) === skinId);
+    const owner = pets.find((pet) => Number(pet.skin_id_proto || 0) === skinId);
     return {
       id: skinId, // harmless legacy alias; proto field is skin_id
       pet_id: owner ? owner.id : 0,
@@ -79,7 +81,7 @@ function handleGetPetList(reqObj, ctx) {
   if (typeof ctx.savePlayer === 'function') ctx.savePlayer();
   ctx.logger.info(
     `[pet] GetPetList uid=${account.uid} pets=${out.pets.length} `
-    + `selected=${out.selected_pet_id || 0}`
+    + `selected=${out.selected_pet_id || 0} ` + petLogFields(account)
   );
   return out;
 }

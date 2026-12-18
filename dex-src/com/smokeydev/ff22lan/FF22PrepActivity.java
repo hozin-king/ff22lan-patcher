@@ -29,6 +29,9 @@ public final class FF22PrepActivity extends Activity {
     @Override
     protected void onCreate(Bundle bundle) {
         super.onCreate(bundle);
+        FullLog.init(this);
+        FullLog.stage(TAG, "prep.create",
+                "sdk=" + Build.VERSION.SDK_INT + " pkg=" + getPackageName());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         View blank = new View(this);
         blank.setBackgroundColor(0xFF000000);
@@ -80,6 +83,8 @@ public final class FF22PrepActivity extends Activity {
     }
 
     private void prepare() {
+        long prepStartedAt = System.currentTimeMillis();
+        FullLog.stage(TAG, "prep.begin", "");
         try {
             File dir = obbDir();
             if (!dir.isDirectory() && !dir.mkdirs()) {
@@ -101,15 +106,28 @@ public final class FF22PrepActivity extends Activity {
             }
             Log.i(TAG, "obb target " + target + " need=" + need
                     + " have=" + target.length());
+            FullLog.stage(TAG, "prep.obb.check",
+                    "name=" + target.getName() + " need=" + need
+                            + " have=" + target.length()
+                            + " dirReady=" + dir.isDirectory());
             if (need > 0 && (target.length() != need
                     || target.lastModified() < updated)) {
+                FullLog.stage(TAG, "prep.obb.copy.begin", "bytes=" + need);
                 copyObb(dir, target, need);
+                FullLog.stage(TAG, "prep.obb.copy.done",
+                        "bytes=" + target.length());
             } else if (need <= 0) {
                 Log.w(TAG, "no obb.bin asset in this build");
+                FullLog.stage(TAG, "prep.obb.absent", "need=" + need);
+            } else {
+                FullLog.stage(TAG, "prep.obb.reuse", "bytes=" + target.length());
             }
         } catch (Throwable th) {
             Log.e(TAG, "prepare failed", th);
+            FullLog.e(TAG, "stage=prep.failed", th);
         }
+        FullLog.stage(TAG, "prep.done",
+                "elapsedMs=" + (System.currentTimeMillis() - prepStartedAt));
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -151,14 +169,18 @@ public final class FF22PrepActivity extends Activity {
     }
 
     private void launchGame() {
+        FullLog.stage(TAG, "prep.handoff.game", "activity=" + GAME_ACTIVITY);
         try {
             Intent intent = new Intent();
             intent.setClassName(this, GAME_ACTIVITY);
             intent.addFlags(65536);
             startActivity(intent);
+            FullLog.stage(TAG, "prep.handoff.game.started", "");
+            FullLog.flush();
             finish();
         } catch (Throwable th) {
             Log.e(TAG, "cannot start game activity", th);
+            FullLog.e(TAG, "stage=prep.handoff.game.failed", th);
             Toast.makeText(this, "Cannot start the game: " + th.getMessage(),
                     Toast.LENGTH_LONG).show();
         }

@@ -20,6 +20,7 @@
 const { EProtocol, EMatchmaking } = require('../protocol');
 const matchmaker = require('../matchmaker');
 const groups = require('../groups');
+const { petLogFields } = require('../../handlers/_skillLoadout');
 
 async function lobbyGroup(ctx) {
   try {
@@ -70,7 +71,8 @@ async function handler(reqObj, ctx) {
   await matchmaker.enqueue(ctx.account, ctx.gateway, mode);
   ctx.logger.info(
     `[tcp] MatchmakingStart uid=${ctx.account.uid} game_mode=${mode.game_mode} maps=[${mode.map_ids.join(',')}] ` +
-    `available=[${mode.available_maps.join(',')}] match_mode=${mode.match_mode} -> START_NTF`
+    `available=[${mode.available_maps.join(',')}] match_mode=${mode.match_mode} ` +
+    petLogFields(ctx.account) + ' -> START_NTF'
   );
   return {
     map_ids: mode.map_ids,

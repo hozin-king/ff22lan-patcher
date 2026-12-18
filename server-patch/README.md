@@ -570,6 +570,35 @@ match ikut membawa `pet_id`/`pet_skin_id`/`pet_skill_id` dan record pet,
 tetapi matchserver Go saat ini belum membaca field pet tersebut, jadi
 efek skill pet di dalam match belum terbukti dan tidak diklaim bekerja.
 
+Pet tidak muncul di lobby (perbaikan lanjutan 18 Des 2026): empat akar
+ditemukan dan diperbaiki di overlay. (1) Bentuk wire `PetInfo` ganda —
+proto hasil ekstrak memuat `tcp.PetInfo` (`skin_id`=5, tanpa
+`is_selected`/`selected_skill_id`) dan `proto.PetInfo`
+(`is_selected`=5, `skin_id`=6, `selected_skill_id`=9); encode lama
+membuang `is_selected` + skill terpilih diam-diam dan menaruh skin di
+field 5, sehingga pet terpilih tanpa skin terbaca tidak terpilih.
+`wirePetInfo` kini mengirim kedua layout sekaligus (field 5 = skin pet
+terpilih atau penanda 1, field 6 = skin asli, field 9 = skill terpilih;
+field 6/9 ditambahkan ke tipe `tcp.PetInfo` saat runtime karena berkas
+`.proto` bukan bagian overlay). (2) Snapshot member grup membeku sejak
+create/join: pet yang dipasang sesudahnya tidak pernah sampai ke
+`GroupMemberInfo.pet_info` lobby. Handler pet kini menyegarkan member
+grup (`groups.refreshMemberPet`) dan menyiarkan `CHANGE_NTF` GroupInfo.
+(3) `AccountPersonalShowInfo.pet_info` (field 8) tidak pernah diisi.
+(4) Deselect pet bangkit lagi dari field legacy `selected_pet_id`;
+`pet_state` yang sudah ada kini otoritatif termasuk pilihan kosong.
+Log pet teredaksi (id saja, tanpa nama/token): equip
+(`SelectPet`/`SelectPetSkin`/`SelectPetSkill`/`RenamePet` +
+`group_sync`), `GetPetList`, `LoginGetProfile`,
+`GetPlayerPersonalShow`, dan handoff antrean/custom
+(`MatchmakingStart`/`MatchmakingGroupStart`/`RoomStart`). Batas jujur:
+binary matchserver tidak punya field pet sama sekali (DWARF
+`token.Claims`/`token.Show`/`message.PlayerInfo` tanpa pet, tidak ada
+handler pet selain Training pet-racer, tidak ada pengirim cmd 240
+`RUDP_PET_CREATE_BATCH`), jadi tampilan pet di dalam match bergantung
+pet lokal klien dari state lobby di atas; pet pemain lain dan efek
+skill pet di match belum bisa diklaim tanpa patch binary baru.
+
 Bukti uji (rakitan server asli + overlay, DB SQLite sementara):
 
 ```text
@@ -703,3 +732,24 @@ $ node tests/purgatory-map.test.js
 purgatory-map.test.js: ALL PASS
   candidate=map3/Azores/3001 label=Paradise(proven) support=experimental catalogue=visible draw=excluded+unsupported fallback=1 roomRule=none optIn=FF22_SUPPORTED_MAPS=3
 ```
+
+## Waiting island BR (18 Des 2026)
+
+Gejala: waiting island kosong, countdown `00:30` diam, `ALIVE 0`.
+Akar sisi match server ada di `waiting-island-patch/README.md`
+(HELLO cmd=5 membuat match fallback non-BR sebelum cmd=440, dan
+BRGRI alive tidak dikirim selama `brPhase=0`). Sisi overlay:
+
+- `normalizeMode` men-default `match_mode` kosong menjadi 1 di satu
+  choke point, jadi antrean/suss/token selalu sepakat (sebelumnya
+  suss 1 melawan token 0); custom room 3, Training 5, dan CS Ranked
+  6 tidak berubah.
+- Setiap handoff BR matchmaker mencatat
+  `[mm] waiting-island handoff phase=waiting-join match=.. uid=..
+  map=.. game=.. match_mode=.. group=.. team=.. party=.. players=..
+  addr=.. countdownSec=30 alive=pending-join`; custom room/spectator
+  BR mencatat baris `waiting-island room-handoff` yang setara.
+  Token/secret tidak pernah dicatat. Baris ini di-join ke log match
+  server `waiting-island join/countdown` lewat match+uid.
+- Tes: `tests/waiting-island.test.js` (rakitan server+overlay).
+  Penerimaan perangkat belum terbukti; lihat batas di README patch.

@@ -1,6 +1,8 @@
 package id.hozinking.ff22lanpatcher;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -69,6 +71,10 @@ public class MainActivity extends Activity {
 
     private static final int REQ_PICK_INPUT = 1;
     private static final int REQ_PICK_FOLDER = 2;
+    private static final int REQ_PICK_LOG = 3;
+    /** Log lengkap game hasil patch; ditulis game, bukan patcher ini. */
+    private static final String LOG_NAME = "ff22-full.log";
+    private static final String LOG_RELATIVE_PATH = "Download/FF22LAN";
     private static final String PREFS_NAME = "universal_patcher";
     private static final String PREF_OUTPUT_TREE_URI = "output_tree_uri";
     private static final String PREF_OUTPUT_TREE_LABEL = "output_tree_label";
@@ -98,6 +104,8 @@ public class MainActivity extends Activity {
     private Button pickFolderButton;
     private Button resetFolderButton;
     private Button startButton;
+    private Button shareLogButton;
+    private boolean logExportBusy;
     private RadioGroup difficultyGroup;
 
     @Override
@@ -208,6 +216,30 @@ public class MainActivity extends Activity {
         });
         root.addView(startButton);
 
+        // Ekspor log berdiri sendiri: tidak menunggu APK dipilih/patch
+        // selesai, jadi tetap aktif walau patch sedang berjalan.
+        shareLogButton = new Button(this);
+        shareLogButton.setText("Bagikan Log FF22LAN");
+        LinearLayout.LayoutParams shareLogParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        shareLogParams.topMargin = dp(8);
+        shareLogButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                exportLog();
+            }
+        });
+        root.addView(shareLogButton, shareLogParams);
+
+        TextView shareLogHint = new TextView(this);
+        shareLogHint.setText("Log game di " + LOG_RELATIVE_PATH + "/" + LOG_NAME
+                + " dibagikan untuk dikirim (mis. WhatsApp/Telegram). Bila "
+                + "tidak terbaca otomatis, pilih berkasnya manual.");
+        shareLogHint.setTextSize(12);
+        shareLogHint.setPadding(0, dp(4), 0, 0);
+        root.addView(shareLogHint);
+
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
         progressBar.setProgress(0);
@@ -243,6 +275,10 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_PICK_FOLDER) {
             onFolderPicked(resultCode, data);
+            return;
+        }
+        if (requestCode == REQ_PICK_LOG) {
+            onLogPicked(resultCode, data);
             return;
         }
         if (requestCode != REQ_PICK_INPUT) {
@@ -314,6 +350,192 @@ public class MainActivity extends Activity {
         appendLog("Folder hasil dipilih: \"" + outputTreeLabel + "\". Hasil: "
                 + outputTreeLabel + "/" + OUTPUT_NAME
                 + " (menimpa hasil lama di folder itu).");
+    }
+
+    // ------------------------------------------------------------------
+    // Ekspor/bagikan log game (Download/FF22LAN/ff22-full.log)
+    // ------------------------------------------------------------------
+
+    /**
+     * Jalur termudah dulu: cari log lewat MediaStore (Downloads, lalu
+     * Files) dan buktikan terbaca dengan membuka stream-nya. Log itu
+     * milik aplikasi game, jadi pada Android 11+ scoped storage sering
+     * menyembunyikannya dari patcher — bila query kosong/tidak terbaca,
+     * jatuh ke SAF OpenDocument agar pengguna memilih ff22-full.log
+     * sendiri (izin baca dari pemilih itu cukup untuk membagikannya).
+     * Query berjalan di thread sendiri, bukan executor patch, supaya
+     * tombol ini tetap jalan saat patch sedang berjalan.
+     */
+    private void exportLog() {
+        if (logExportBusy) {
+            return;
+        }
+        logExportBusy = true;
+        updateButtons();
+        appendLog("Mencari log " + LOG_RELATIVE_PATH + "/" + LOG_NAME + "…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final Uri found = findReadableLog();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        logExportBusy = false;
+                        updateButtons();
+                        if (found != null) {
+                            appendLog("Log ditemukan otomatis: "
+                                    + LOG_RELATIVE_PATH + "/" + LOG_NAME + ".");
+                            shareLog(found, LOG_NAME);
+                        } else {
+                            appendLog("Log tidak terbaca otomatis (wajar di "
+                                    + "Android 11+: berkas aplikasi lain). "
+                                    + "Pilih " + LOG_NAME + " di folder "
+                                    + LOG_RELATIVE_PATH + " secara manual.");
+                            pickLogViaSaf();
+                        }
+                    }
+                });
+            }
+        }, "log-export").start();
+    }
+
+    /** @return Uri log yang terbukti bisa dibuka, atau null. */
+    private Uri findReadableLog() {
+        if (Build.VERSION.SDK_INT < 29) {
+            return null; // Koleksi Downloads/RELATIVE_PATH mulai API 29.
+        }
+        Uri[] collections = new Uri[]{
+                MediaStore.Downloads.getContentUri(
+                        MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Files.getContentUri(
+                        MediaStore.VOLUME_EXTERNAL_PRIMARY)};
+        for (Uri collection : collections) {
+            Uri candidate = queryLogIn(collection);
+            if (candidate != null && isReadable(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private Uri queryLogIn(Uri collection) {
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(collection,
+                    new String[]{MediaStore.MediaColumns._ID,
+                            MediaStore.MediaColumns.RELATIVE_PATH},
+                    MediaStore.MediaColumns.DISPLAY_NAME + "=? AND "
+                            + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                    new String[]{LOG_NAME, LOG_RELATIVE_PATH + "%"},
+                    MediaStore.MediaColumns.DATE_MODIFIED + " DESC");
+            if (cursor == null) {
+                return null;
+            }
+            while (cursor.moveToNext()) {
+                String relative = cursor.getString(1);
+                if (relative == null) {
+                    continue;
+                }
+                String normalized = relative.endsWith("/")
+                        ? relative.substring(0, relative.length() - 1)
+                        : relative;
+                if (LOG_RELATIVE_PATH.equals(normalized)) {
+                    return ContentUris.withAppendedId(
+                            collection, cursor.getLong(0));
+                }
+            }
+        } catch (Exception ignored) {
+            // Koleksi ditolak/kolom tidak ada: coba koleksi berikutnya,
+            // akhirnya SAF. Bukan kegagalan yang perlu ditampilkan.
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return null;
+    }
+
+    private boolean isReadable(Uri uri) {
+        InputStream in = null;
+        try {
+            in = getContentResolver().openInputStream(uri);
+            return in != null;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                    // Probe saja; abaikan.
+                }
+            }
+        }
+    }
+
+    private void pickLogViaSaf() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "text/plain", "application/octet-stream"});
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            // Petunjuk awal ke folder log; pemilih mengabaikannya bila
+            // folder itu tidak ada/tidak bisa ditampilkan.
+            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                    DocumentsContract.buildDocumentUri(
+                            "com.android.externalstorage.documents",
+                            "primary:" + LOG_RELATIVE_PATH));
+        } catch (Exception ignored) {
+            // Tanpa petunjuk pun pemilih tetap berfungsi.
+        }
+        try {
+            startActivityForResult(intent, REQ_PICK_LOG);
+        } catch (ActivityNotFoundException e) {
+            appendLog("Tidak ada pemilih berkas di perangkat ini; kirim "
+                    + LOG_RELATIVE_PATH + "/" + LOG_NAME
+                    + " manual lewat pengelola berkas.");
+            toastUi("Pemilih berkas tidak tersedia");
+        }
+    }
+
+    private void onLogPicked(int resultCode, Intent data) {
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            appendLog("Pemilihan log dibatalkan.");
+            return;
+        }
+        Uri uri = data.getData();
+        String name = displayName(uri);
+        if (!LOG_NAME.equals(name)) {
+            // Nama bernomor/salinan tetap dibagikan apa adanya; hanya
+            // dicatat supaya tidak salah kirim berkas lain.
+            appendLog("Berkas dipilih bernama \"" + name + "\", bukan "
+                    + LOG_NAME + "; tetap dibagikan sesuai pilihan.");
+        }
+        shareLog(uri, name);
+    }
+
+    private void shareLog(Uri uri, String name) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.putExtra(Intent.EXTRA_SUBJECT, "Log FF22LAN (" + name + ")");
+        send.putExtra(Intent.EXTRA_TEXT,
+                "Log FF22LAN: " + LOG_RELATIVE_PATH + "/" + name);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // ClipData membuat grant baca menempel ke Uri stream di semua
+        // versi Android, termasuk Uri hasil SAF aplikasi lain.
+        send.setClipData(ClipData.newUri(getContentResolver(), name, uri));
+        try {
+            startActivity(Intent.createChooser(send, "Bagikan Log FF22LAN"));
+            appendLog("Membuka pilihan bagikan untuk " + name + ".");
+        } catch (ActivityNotFoundException e) {
+            appendLog("Tidak ada aplikasi penerima bagikan; salin/kirim "
+                    + LOG_RELATIVE_PATH + "/" + LOG_NAME
+                    + " manual lewat pengelola berkas.");
+            toastUi("Tidak ada aplikasi penerima");
+        }
     }
 
     /** Kembali ke tujuan default Download/UniversalPatcher otomatis. */
@@ -1394,6 +1616,10 @@ public class MainActivity extends Activity {
         pickFolderButton.setEnabled(!busy);
         resetFolderButton.setEnabled(!busy);
         startButton.setEnabled(!busy && inputUri != null && inputValid);
+        // Bagikan log tidak ikut dikunci kesibukan patch.
+        if (shareLogButton != null) {
+            shareLogButton.setEnabled(!logExportBusy);
+        }
     }
 
     private void setBusy(boolean value, String status) {

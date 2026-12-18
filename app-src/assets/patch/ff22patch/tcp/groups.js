@@ -544,6 +544,40 @@ async function setMatchmakingState(groupId, active, opts = {}) {
   });
 }
 
+/**
+ * Refresh one member's pet snapshot from the account document.
+ *
+ * Member records are snapshotted at create/join, so a pet equipped (or
+ * renamed/reskinned) over HTTP afterwards never reached the lobby group:
+ * GroupMemberInfo.pet_info kept the create-time value (usually none) and
+ * the pet stayed invisible beside the character until the player left
+ * and rejoined the group.  The pet HTTP handlers call this after saving
+ * and broadcast CHANGE_NTF with the returned group.  Returns the updated
+ * group, or null when the account is in no group.
+ */
+async function refreshMemberPet(account) {
+  const bus = getBus();
+  if (!bus || !account) return null;
+  const accountId = Number(account.uid || account.account_id || 0);
+  if (!accountId) return null;
+  const gid = Number(await bus.hget(MEMBERS_KEY, String(accountId)) || 0);
+  if (!gid) return null;
+  return withGroupLock(bus, gid, async () => {
+    const group = await loadGroup(bus, gid);
+    if (!group) return null;
+    const m = (group.members || [])
+      .find((x) => Number(x.account_id) === accountId);
+    if (!m) return null;
+    const loadout = loadoutSnapshot(account);
+    m.selected_pet_id = loadout.selected_pet_id;
+    m.pet = loadout.pet;
+    m.pet_state = loadout.pet_state;
+    m.pet_info = groupPetInfo(account);
+    await saveGroup(bus, group);
+    return group;
+  });
+}
+
 async function runOp(ctx, body, onErr = {}) {
   try {
     return await body();
@@ -607,6 +641,7 @@ module.exports = {
   setPubPvt,
   changeAvailableMaps,
   setMatchmakingState,
+  refreshMemberPet,
   resetReadyForNextMatch,
   runOp,
   handleDisconnect

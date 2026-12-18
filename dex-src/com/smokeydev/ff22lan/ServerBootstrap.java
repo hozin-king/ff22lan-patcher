@@ -25,6 +25,8 @@ public final class ServerBootstrap {
     }
 
     public static synchronized void start(Context context) {
+        FullLog.init(context);
+        FullLog.stage(TAG, "bootstrap.start.called", "alreadyStarted=" + started);
         if (started) {
             return;
         }
@@ -40,33 +42,62 @@ public final class ServerBootstrap {
 
     /* JADX INFO: Access modifiers changed from: private */
     public static void run(Context context) {
+        long bootstrapStartedAt = System.currentTimeMillis();
         String host = null;
+        FullLog.stage(TAG, "bootstrap.run.begin", "");
         try {
             try {
+                FullLog.stage(TAG, "bootstrap.discovery.begin", "");
                 URL urlFindHost = LanDiscovery.findHost(context);
                 if (urlFindHost != null) {
                     host = urlFindHost.getHost();
                 }
             } catch (Throwable th) {
                 Log.w(TAG, "discovery failed: " + th.getMessage());
+                FullLog.w(TAG, "stage=bootstrap.discovery.failed", th);
             }
             boolean z = host != null;
             Log.i(TAG, z ? "guest of " + host : "host (offline)");
+            FullLog.stage(TAG, "bootstrap.discovery.done",
+                    "role=" + (z ? "guest" : "host") + (z ? " host=" + host : ""));
             ProxyServer.configure(z, host);
+            FullLog.stage(TAG, "bootstrap.proxy.configured", "guest=" + z);
             if (!z) {
+                FullLog.stage(TAG, "bootstrap.unpack.begin", "");
                 File fileUnpackServer = unpackServer(context);
+                FullLog.stage(TAG, "bootstrap.unpack.done",
+                        "dir=" + fileUnpackServer.getName());
+                FullLog.stage(TAG, "bootstrap.overlay.begin", "");
                 PatchOverlay.apply(context, fileUnpackServer);
+                FullLog.stage(TAG, "bootstrap.overlay.done", "");
+                // Nilai secret tidak pernah dilog; hanya tahapnya.
                 String strEncodeToString = persistentSecret(context);
+                FullLog.stage(TAG, "bootstrap.env.begin", "");
                 writeEnv(context, fileUnpackServer, strEncodeToString);
+                FullLog.stage(TAG, "bootstrap.env.done",
+                        "logLevel=debug fullLogFile=" + FullLog.filePath());
+                FullLog.stage(TAG, "bootstrap.node.handoff", "");
                 NodeRunner.start(fileUnpackServer.getAbsolutePath());
+                FullLog.stage(TAG, "bootstrap.node.started", "");
+                FullLog.stage(TAG, "bootstrap.match.handoff",
+                        "udpPort=" + MATCH_PORT);
                 startMatchServer(context, strEncodeToString);
+                FullLog.stage(TAG, "bootstrap.match.supervisor.started", "");
             }
+            FullLog.stage(TAG, "bootstrap.proxy.start.begin", "guest=" + z);
             ProxyServer.start();
+            FullLog.stage(TAG, "bootstrap.done",
+                    "role=" + (z ? "guest" : "host")
+                            + " elapsedMs="
+                            + (System.currentTimeMillis() - bootstrapStartedAt));
+            FullLog.flush();
         } catch (Throwable th2) {
             // Fail-closed: e.g. PatchOverlay.apply throws on any incomplete
             // overlay merge, so Node/match/proxy above never started on a
             // partially merged server. Allow a later start() to retry.
             Log.e(TAG, "bootstrap FAILED, server NOT started: " + th2.getMessage(), th2);
+            FullLog.e(TAG, "stage=bootstrap.failed serverStarted=false", th2);
+            FullLog.flush();
             synchronized (ServerBootstrap.class) {
                 started = false;
             }
@@ -77,10 +108,13 @@ public final class ServerBootstrap {
         File file = new File(context.getFilesDir(), "ff22server/releases/9f746cbe49310f0ed23f6841");
         File file2 = new File(file, ".unpacked");
         if (file2.exists()) {
+            FullLog.stage(TAG, "bootstrap.unpack.cached",
+                    "release=" + file.getName());
             return file;
         }
         file.mkdirs();
         int iUnpackServer = KillGuard.unpackServer(context.getAssets(), "ff22server.bin", context.getPackageName(), "9f746cbe49310f0ed23f6841", file.getAbsolutePath());
+        FullLog.stage(TAG, "bootstrap.unpack.native.done", "rc=" + iUnpackServer);
         if (iUnpackServer != 0) {
             throw new IOException("Native vault unpack failed rc=" + iUnpackServer);
         }
@@ -90,7 +124,7 @@ public final class ServerBootstrap {
 
     private static void writeEnv(Context context, File file, String str) throws Exception {
         File file2 = new File(file, ".env");
-        String strM0m = ServerBootstrap$$ExternalSyntheticBackport0.m0m("\n", new CharSequence[]{"FF22_LAN=1", "FF22_DUMMY=1", "FF22_AUTO_REDEEM=1", "FF22_TRAINING_BOT=1", "DB_FILE=" + new File(context.getFilesDir(), "ff22server/data/lan.db").getAbsolutePath(), "FF22_DATA_DIR=" + new File(context.getFilesDir(), "ff22server/data").getAbsolutePath(), "GAME_VERSION=1.70.0", "HOST=0.0.0.0", "LIVE_PORT=3000", "LOGIN_PORT=3001", "MAIN_PORT=3002", "TCP_PORT=10300", "GAME_SERVER_PORT=10100", "CHAT_PORT=10200", "CONNECT_PORT=5000", "SERVER_PUBLIC_HOST=127.0.0.1", "REALTIME_HOST=127.0.0.1", "MATCH_PUBLIC_HOST=127.0.0.1", "MATCH_JWT_SECRET=" + str, "MATCH_JWT_TTL_SEC=14400", "FF22_RESULT_DIR=" + resultDir(context).getAbsolutePath(), "DEFAULT_REGION=US", "LOG_FILE=" + new File(context.getExternalFilesDir(null), "ff22.log").getAbsolutePath(), ""});
+        String strM0m = ServerBootstrap$$ExternalSyntheticBackport0.m0m("\n", new CharSequence[]{"FF22_LAN=1", "FF22_DUMMY=1", "FF22_AUTO_REDEEM=1", "FF22_TRAINING_BOT=1", "DB_FILE=" + new File(context.getFilesDir(), "ff22server/data/lan.db").getAbsolutePath(), "FF22_DATA_DIR=" + new File(context.getFilesDir(), "ff22server/data").getAbsolutePath(), "GAME_VERSION=1.70.0", "HOST=0.0.0.0", "LIVE_PORT=3000", "LOGIN_PORT=3001", "MAIN_PORT=3002", "TCP_PORT=10300", "GAME_SERVER_PORT=10100", "CHAT_PORT=10200", "CONNECT_PORT=5000", "SERVER_PUBLIC_HOST=127.0.0.1", "REALTIME_HOST=127.0.0.1", "MATCH_PUBLIC_HOST=127.0.0.1", "MATCH_JWT_SECRET=" + str, "MATCH_JWT_TTL_SEC=14400", "FF22_RESULT_DIR=" + resultDir(context).getAbsolutePath(), "DEFAULT_REGION=US", "LOG_FILE=" + new File(context.getExternalFilesDir(null), "ff22.log").getAbsolutePath(), "LOG_LEVEL=debug", "FF22_FULL_LOG_FILE=" + FullLog.primaryPath(context).getAbsolutePath(), ""});
         FileOutputStream fileOutputStream = new FileOutputStream(file2);
         try {
             fileOutputStream.write(strM0m.getBytes("UTF-8"));
@@ -119,13 +153,16 @@ public final class ServerBootstrap {
                 if (saved.length() >= 32
                         && saved.matches("[A-Za-z0-9+/=_-]+")) {
                     Log.i(TAG, "match secret persisten dipakai ulang");
+                    FullLog.stage(TAG, "bootstrap.matchSecret.reused", "");
                     return saved;
                 }
                 Log.w(TAG, "match secret tersimpan tidak valid, dibuat ulang");
+                FullLog.stage(TAG, "bootstrap.matchSecret.invalid.regenerate", "");
             }
         } catch (Throwable th) {
             Log.w(TAG, "gagal membaca match secret persisten: "
                     + th.getMessage());
+            FullLog.w(TAG, "stage=bootstrap.matchSecret.read.failed", th);
         }
         byte[] bArr = new byte[32];
         new SecureRandom().nextBytes(bArr);
@@ -139,11 +176,13 @@ public final class ServerBootstrap {
             file.setReadable(true, true);
             file.setWritable(true, true);
             Log.i(TAG, "match secret persisten dibuat");
+            FullLog.stage(TAG, "bootstrap.matchSecret.created.saved", "");
         } catch (Throwable th) {
             // Degradasi jelas: sesi ini tetap jalan, restart berikutnya
             // akan membuat secret baru lagi.
             Log.e(TAG, "gagal menyimpan match secret persisten, "
                     + "memakai secret sesi ini saja", th);
+            FullLog.e(TAG, "stage=bootstrap.matchSecret.save.failed sessionOnly=true", th);
         }
         return secret;
     }
@@ -265,6 +304,7 @@ public final class ServerBootstrap {
      */
     private static void killOldMatchServer(Context context) {
         int pid = readPidFile(context);
+        FullLog.stage(TAG, "match.old.check", "pidfilePid=" + pid);
         if (pid <= 0) {
             Log.i(TAG, "tidak ada pidfile matchserver lama");
             killPortHolder(context);
@@ -286,6 +326,7 @@ public final class ServerBootstrap {
             return;
         }
         Log.i(TAG, "menghentikan matchserver lama pid=" + pid);
+        FullLog.stage(TAG, "match.old.stop.begin", "pid=" + pid);
         try {
             // Isi stop file = pid sasaran: supervisor lama membacanya dan
             // tidak me-restart instance yang sengaja dihentikan ini.
@@ -307,6 +348,8 @@ public final class ServerBootstrap {
                     Log.e(TAG, "matchserver lama pid=" + pid
                             + " TIDAK bisa dihentikan; bind port "
                             + MATCH_PORT + " mungkin gagal");
+                    FullLog.stage(TAG, "match.old.stop.failed",
+                            "pid=" + pid + " udpPort=" + MATCH_PORT);
                 }
             }
         }
@@ -344,6 +387,8 @@ public final class ServerBootstrap {
         }
         Log.i(TAG, "menghentikan pemegang UDP " + MATCH_PORT
                 + " pid=" + holder + " (instance lama tanpa pidfile sah)");
+        FullLog.stage(TAG, "match.portHolder.stop.begin",
+                "pid=" + holder + " udpPort=" + MATCH_PORT);
         try {
             writeTextFile(matchStopFile(context), holder + "\n");
         } catch (Throwable th) {
@@ -490,6 +535,8 @@ public final class ServerBootstrap {
             if (holder == pid) {
                 Log.i(TAG, "matchserver bind terverifikasi UDP "
                         + MATCH_PORT + " pid=" + pid);
+                FullLog.stage(TAG, "match.bind.verified",
+                        "pid=" + pid + " udpPort=" + MATCH_PORT + " holder=self");
                 return true;
             }
             if (holder > 0) {
@@ -499,6 +546,9 @@ public final class ServerBootstrap {
                 // instance lama dengan secret/binary basi.
                 Log.e(TAG, "UDP " + MATCH_PORT + " dipegang pid=" + holder
                         + ", bukan matchserver baru pid=" + pid);
+                FullLog.stage(TAG, "match.bind.heldByOther",
+                        "pid=" + pid + " holderPid=" + holder
+                                + " udpPort=" + MATCH_PORT);
                 return false;
             }
             if (holder < 0 && matchPortBound()) {
@@ -517,6 +567,8 @@ public final class ServerBootstrap {
         }
         Log.e(TAG, "matchserver pid=" + pid + " hidup tetapi UDP "
                 + MATCH_PORT + " tidak terikat dalam 5 dtk");
+        FullLog.stage(TAG, "match.bind.timeout",
+                "pid=" + pid + " udpPort=" + MATCH_PORT);
         return false;
     }
 
@@ -541,8 +593,10 @@ public final class ServerBootstrap {
     private static void superviseMatchServer(Context context, String str) {
         File file = new File(context.getApplicationInfo().nativeLibraryDir,
                 "libmatchserver.so");
+        FullLog.stage(TAG, "match.supervisor.begin", "udpPort=" + MATCH_PORT);
         if (!file.exists()) {
             Log.e(TAG, "match server binary missing: " + file.getAbsolutePath());
+            FullLog.stage(TAG, "match.supervisor.binaryMissing", "");
             return;
         }
         killOldMatchServer(context);
@@ -550,6 +604,7 @@ public final class ServerBootstrap {
             Log.w(TAG, "UDP " + MATCH_PORT + " sudah terikat sebelum start "
                     + "(instance lama tanpa pidfile?); matchserver baru "
                     + "mungkin gagal bind dan akan di-restart supervisor");
+            FullLog.stage(TAG, "match.port.preBound", "udpPort=" + MATCH_PORT);
         }
         int attempt = 0;
         long backoffMs = 1000;
@@ -578,6 +633,9 @@ public final class ServerBootstrap {
                                         + matchStopFile(context).getAbsolutePath(),
                                 "FF22_RESULT_DIR="
                                         + resultDir(context).getAbsolutePath(),
+                                "LOG_LEVEL=debug",
+                                "FF22_FULL_LOG_FILE="
+                                        + FullLog.primaryPath(context).getAbsolutePath(),
                                 "PATH=/system/bin",
                                 "HOME=" + context.getFilesDir().getAbsolutePath()},
                         context.getFilesDir());
@@ -592,6 +650,10 @@ public final class ServerBootstrap {
                 }
                 Log.i(TAG, "matchserver started pid=" + pid
                         + " attempt=" + attempt);
+                FullLog.stage(TAG, "match.process.started",
+                        "pid=" + pid + " attempt=" + attempt
+                                + " udpPort=" + MATCH_PORT
+                                + " difficulty=" + PatchOverlay.difficulty(context));
                 if (!verifyMatchBind(process, pid)
                         && exitCodeOrNull(process) == null) {
                     Log.e(TAG, "matchserver pid=" + pid
@@ -602,6 +664,9 @@ public final class ServerBootstrap {
                 long uptimeMs = System.currentTimeMillis() - startedAt;
                 Log.e(TAG, "matchserver pid=" + pid + " mati exit=" + code
                         + " uptimeMs=" + uptimeMs + " attempt=" + attempt);
+                FullLog.stage(TAG, "match.process.exited",
+                        "pid=" + pid + " exit=" + code + " uptimeMs=" + uptimeMs
+                                + " attempt=" + attempt);
                 if (stopRequestedFor(context, pid)) {
                     Log.i(TAG, "matchserver pid=" + pid + " berhenti karena "
                             + "MATCH_STOP_FILE; supervisor tidak restart");
@@ -620,6 +685,7 @@ public final class ServerBootstrap {
                 }
             } catch (Throwable th) {
                 Log.e(TAG, "matchserver supervisor gagal attempt=" + attempt, th);
+                FullLog.e(TAG, "stage=match.supervisor.failed attempt=" + attempt, th);
                 if (pid > 0 && stopRequestedFor(context, pid)) {
                     Log.i(TAG, "matchserver pid=" + pid + " berhenti karena "
                             + "MATCH_STOP_FILE; supervisor tidak restart");
@@ -627,6 +693,8 @@ public final class ServerBootstrap {
                 }
             }
             Log.i(TAG, "matchserver restart dalam " + backoffMs + " ms");
+            FullLog.stage(TAG, "match.supervisor.restart.scheduled",
+                    "backoffMs=" + backoffMs + " attempt=" + attempt);
             // Anti-crash: tidur terpotong, cek stop/takeover, lalu bunuh
             // pemegang port lama sebelum muat ulang berikutnya.
             long slept = 0;
@@ -656,7 +724,7 @@ public final class ServerBootstrap {
                         try {
                             String line = bufferedReader.readLine();
                             if (line != null) {
-                                Log.i(str, line);
+                                FullLog.i(str, line);
                             } else {
                                 bufferedReader.close();
                                 return;

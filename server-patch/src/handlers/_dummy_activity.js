@@ -36,6 +36,7 @@
  */
 
 const dummy = require('./_dummy');
+const rich = require('./_richtext');
 const { getBus } = require('../bus/instance');
 const { lookup } = require('../protocol/protos');
 const { EProtocol, EGroup, ECustomRoom, EFriend } = require('../tcp/protocol');
@@ -508,10 +509,19 @@ function marqueeLines(account, nowMs = Date.now()) {
   const b = bucket(nowMs);
   const s = socialState(account);
   const online = roster(account).filter((a) => a.ff22_dummy_online);
-  const star = online.length ? online[hash(Number(account.uid) ^ 0x9a90, b) % online.length] : null;
+  const rooms = dummyRooms(nowMs);
+  const pick = (salt) => (online.length
+    ? online[hash(Number(account.uid) ^ salt, b) % online.length] : null);
+  const star = pick(0x9a90);
+  const mate = pick(0x51f7);
+  const rival = pick(0x77c3);
+  const room = rooms.length ? rooms[hash(Number(account.uid) ^ 0x2b6d, b) % rooms.length] : null;
+  // Sapaan nama Kas berwarna-warni blink-blink (fase warna bergeser tiap
+  // poll, lihat _richtext.js), lalu info lobby yang hidup.
   const lines = [
-    `Lobby FF22 LAN ramai: ${online.length} pemain online, 4 guild aktif, ` +
-      `${dummyRooms(nowMs).length} custom room menunggu pemain di daftar room.`
+    `Selamat datang ${rich.colorfulName(account.nickname, nowMs)} di FF22 LAN! ` +
+      `${online.length} pemain online, 4 guild aktif, ${rooms.length} custom room ` +
+      'menunggu pemain di daftar room.'
   ];
   if (star) {
     lines.push(`${star.nickname} (${star.clan.name}) sedang online — ajak main atau terima undangannya.`);
@@ -520,6 +530,29 @@ function marqueeLines(account, nowMs = Date.now()) {
     const asker = dummy.dummyAccountById(s.friend_request.dummy_id, account.region);
     if (asker) lines.push(`${asker.nickname} mengirim permintaan pertemanan. Cek daftar teman untuk menerima.`);
   }
+  // Informasi random realistis bergiliran per bucket: tips, event, guild,
+  // room, push rank — terasa seperti teks berjalan server asli. Dipilih
+  // deterministik dari (uid, bucket) agar poll dalam satu bucket sepakat.
+  const pool = [
+    'Tips: mendarat di Peak atau Factory untuk loot cepat, tapi siap-siap rebutan senjata.',
+    'Event harian aktif: selesaikan misi di tab Event untuk hadiah koin dan voucher.',
+    'Push rank BR-Ranked bareng squad lebih aman: satu rusher, satu support, satu sniper.',
+    'Clash Squad: beli armor dan helm dulu sebelum senjata mahal, ronde awal menentukan.',
+    'Training Ground buka: latih aim dan gloo wall, portal merah masuk arena pertempuran.',
+    'Luck Royale berganti berkala — cek toko untuk bundle dan skin senjata terbaru.',
+    'Guild war dan clan race berjalan: sumbang poin guild dengan main bareng anggota guild.',
+    'Jangan lupa klaim hadiah login dan Elite Pass di lobby sebelum mulai match.',
+    'Lone Wolf 1v1/2v2 cocok buat adu aim cepat tanpa menunggu lama.',
+    'Pet dan skill karakter bisa diganti di lobby; sesuaikan dengan gaya mainmu.',
+    'Custom room Casual dan League terisi pemain — spectate dulu juga boleh.',
+    'Weekend Boost: koin dan XP dobel serta rank shield di akhir pekan.',
+    mate ? `${mate.nickname} dari ${mate.clan.name} lagi cari teman mabar — cek tab Rekrut.` : null,
+    rival ? `${rival.nickname} (${rival.clan.name}) sedang push rank, kejar posisinya di leaderboard.` : null,
+    room ? `Room "${room.name}" menunggu pemain — buka daftar room untuk bergabung.` : null,
+    star ? `Guild ${star.clan.name} membuka rekrutmen anggota aktif, daftar lewat tab Guild.` : null
+  ].filter(Boolean);
+  const start = hash(Number(account.uid) ^ 0x3d91, b) % pool.length;
+  for (let i = 0; i < 3; i += 1) lines.push(pool[(start + i) % pool.length]);
   return lines;
 }
 

@@ -15,6 +15,7 @@ const matchmaker = require('../matchmaker');
 const groups = require('../groups');
 const { getRepo } = require('../../db/repo');
 const dummy = require('../../handlers/_dummy');
+const { petLogFields } = require('../../handlers/_skillLoadout');
 
 async function handler(reqObj, ctx) {
   const group = (reqObj.group_id ? await groups.get(reqObj.group_id) : null) || await groups.getByAccount(ctx.account.uid);
@@ -123,7 +124,8 @@ async function handler(reqObj, ctx) {
 
   ctx.logger.info(
     `[tcp] MatchmakingGroupStart uid=${ctx.account.uid} group=${partyId} members=[${accounts.map((a) => a.uid).join(',')}] ` +
-    `game_mode=${mode.game_mode} group_mode=${mode.group_mode} maps=[${mode.map_ids.join(',')}] match_mode=${mode.match_mode}`
+    `game_mode=${mode.game_mode} group_mode=${mode.group_mode} maps=[${mode.map_ids.join(',')}] match_mode=${mode.match_mode} ` +
+    accounts.map((a) => `uid=${a.uid} ${petLogFields(a)}`).join(' | ')
   );
   return ntf;
 }

@@ -11,8 +11,14 @@
 
 const { getRepo } = require('../db/repo');
 const { requireAccount, buildAccountInfoBasic, buildSocialInfo } = require('./_shared');
-const { normalizeAccountLoadout } = require('./_skillLoadout');
+const {
+  normalizeAccountLoadout,
+  petLogFields,
+  selectedPetInfo,
+  wirePetInfo
+} = require('./_skillLoadout');
 const dummy = require('./_dummy');
+const rich = require('./_richtext');
 
 async function handleGetPlayerPersonalShow(reqObj, ctx) {
   const account = requireAccount(ctx);
@@ -30,7 +36,7 @@ async function handleGetPlayerPersonalShow(reqObj, ctx) {
     ranking_leaderboard_pos: -1,
     news: [],
     history_ep_info: [],
-    social_info: buildSocialInfo(acc),
+    social_info: rich.decorateSocialInfo(buildSocialInfo(acc), acc),
     diamond_cost_res: { diamond_cost: 800 }
   };
 
@@ -54,6 +60,19 @@ async function handleGetPlayerPersonalShow(reqObj, ctx) {
       equiped_skills: Array.isArray(prof.equiped_skills) ? prof.equiped_skills : []
     };
   }
+
+  // AccountPersonalShowInfo.pet_info (field 8) was never filled, so the
+  // profile/show card rendered no pet even for a selected one.
+  const pet = selectedPetInfo(acc);
+  res.pet_info = wirePetInfo(pet) || {
+    id: 0, name: '', level: 0, exp: 0, is_selected: false,
+    skin_id: 0, skin_id_proto: 0, actions: [], skills: [],
+    selected_skill_id: 0
+  };
+  ctx.logger.info(
+    `[pet] GetPlayerPersonalShow uid=${account.uid} target=${acc.uid} `
+    + petLogFields(acc)
+  );
 
   const clan = acc.clan || {};
   if (clan.id) {

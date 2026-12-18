@@ -105,6 +105,15 @@
  * awaits the group idle transition, which now re-arms member ready
  * flags (groups.setMatchmakingState) so Siap works again after a
  * cancel and after returning from a match.
+ *
+ * OVERLAY (waiting island): normalizeMode now defaults a missing
+ * match_mode to 1 at the same choke point for queue, suss and token.
+ * Before, formMatch's suss defaulted match_mode 0 -> 1 while
+ * buildPrepareToken kept 0, so the client scene and the match server
+ * could disagree on the mode triple.  Every successful BR handoff
+ * also logs one explicit [waiting-island] line (phase/match/uid/mode/
+ * team/address, never token/secret) so the full log can be joined
+ * against the match server's join/countdown/alive lines.
  */
 
 const crypto = require('crypto');
@@ -248,6 +257,11 @@ function normalizeMode(mode) {
     // Only an absent map_id defaults to the first choice.
     if (!(Number(m.map_id) > 0)) m.map_id = m.map_ids[0];
     else m.map_id = Number(m.map_id);
+    // Suss used to default a missing match_mode to 1 while the token
+    // kept 0.  Default once here so queue bucket, suss and token all
+    // carry the same triple (custom room 3 / Training 5 / CS Ranked 6
+    // are handled above and never reach this branch as 0).
+    m.match_mode = Number(m.match_mode) || 1;
   }
   return m;
 }
@@ -566,7 +580,9 @@ function buildPrepareToken(account, matchId, team = 0, rawMode = null) {
   // expired exp. 600s killed BR reconnects in any match over ~10 min.
   const ttlSec = Math.max(Number(config.match && config.match.jwtTtlSec) || 0, 4 * 3600);
   const token = jwt.sign(claims, config.match.jwtSecret, { expiresInSec: ttlSec });
-  logger.info(`[mm] build_prepare_token aid=${claims.aid} mid=${matchId}`);
+  logger.info(`[mm] build_prepare_token aid=${claims.aid} mid=${matchId} `
+    + `map=${claims.map_id} game=${claims.game_mode} match_mode=${claims.match_mode} `
+    + `group=${claims.group_mode} team=${claims.team} ttlSec=${ttlSec}`);
   return token;
 }
 
@@ -790,6 +806,21 @@ async function formMatch(entries) {
       cmd: EMatchmaking.MATCHMAKINGSUSS_NTF,
       content
     });
+    // One explicit handoff line per player, joinable against the match
+    // server's waiting-island join/countdown/alive logs by match+uid.
+    // Token/secret are never logged.
+    if (isBR) {
+      logger.info(`[mm] waiting-island handoff phase=waiting-join match=${matchId} `
+        + `uid=${e.accountId} map=${mode.map_id} game=${mode.game_mode} `
+        + `match_mode=${mode.match_mode} group=${groupMode} team=${team} `
+        + `party=${pid || 0} players=${entries.length} addr=${serverAddr} `
+        + `countdownSec=30 alive=pending-join`);
+    } else {
+      logger.info(`[mm] handoff phase=waiting-join match=${matchId} `
+        + `uid=${e.accountId} map=${mode.map_id} game=${mode.game_mode} `
+        + `match_mode=${mode.match_mode} group=${groupMode} team=${team} `
+        + `party=${pid || 0} players=${entries.length} addr=${serverAddr}`);
+    }
    } catch (err) {
     // Claimed off the queue above: never strand the player on a failed
     // handoff. Requeue with ~1s backoff (joinedAt aged to just before

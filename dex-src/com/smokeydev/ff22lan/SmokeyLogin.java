@@ -39,8 +39,12 @@ public final class SmokeyLogin {
 
     public static void start(final Activity activity, final int i, final boolean z) {
         if (activity == null) {
+            FullLog.stage(TAG, "login.start.ignored", "reason=nullActivity");
             return;
         }
+        FullLog.init(activity);
+        FullLog.stage(TAG, "login.start.called",
+                "button=" + i + " suppressed=" + z);
         activity.runOnUiThread(new Runnable() { // from class: com.smokeydev.ff22lan.SmokeyLogin$$ExternalSyntheticLambda1
             @Override // java.lang.Runnable
             public final void run() {
@@ -51,32 +55,44 @@ public final class SmokeyLogin {
 
     static /* synthetic */ void lambda$start$0(boolean z, int i, Activity activity) {
         if (z) {
+            FullLog.stage(TAG, "login.start.ignored", "reason=suppressed");
             return;
         }
         if (i != LOGIN_BUTTON) {
+            FullLog.stage(TAG, "login.start.ignored",
+                    "reason=notLoginButton button=" + i);
             Toast.makeText(activity, "Tap Sign with Smokey to open SMOKEY Login.", 0).show();
             return;
         }
         if (activity.isFinishing() || !showing.compareAndSet(false, true)) {
+            FullLog.stage(TAG, "login.start.ignored",
+                    "reason=finishingOrAlreadyShowing finishing="
+                            + activity.isFinishing());
             return;
         }
         try {
+            FullLog.stage(TAG, "login.open.begin", "");
             open(activity);
         } catch (Exception e) {
             showing.set(false);
             Log.w(TAG, "Cannot open login", e);
+            FullLog.e(TAG, "stage=login.open.failed", e);
             Toast.makeText(activity, "Could not open SMOKEY Login.", 0).show();
         }
     }
 
     private static void open(Activity activity) throws Exception {
         // Auto-login senyap: tanpa dialog/loading apa pun di layar.
+        // Isi profil/kredensial tidak pernah dilog, hanya tahapnya.
+        FullLog.stage(TAG, "login.profile.construct.begin", "");
         LocalProfile localProfile = new LocalProfile(activity);
+        FullLog.stage(TAG, "login.profile.construct.done", "");
         Dialog dialog = new Dialog(activity, 0x103022f);
         WebView webView = new WebView(activity);
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setBlockNetworkLoads(true);
         Form form = new Form(activity, dialog, webView, localProfile);
+        FullLog.stage(TAG, "login.autoSubmit.handoff", "");
         form.submit("hozinking", "offline123");
     }
 
@@ -121,8 +137,11 @@ public final class SmokeyLogin {
         @JavascriptInterface
         public void submit(final String str, String str2) {
             if (str == null || str2 == null || !this.working.compareAndSet(false, true)) {
+                FullLog.stage(SmokeyLogin.TAG, "login.submit.ignored",
+                        "reason=nullOrAlreadyWorking");
                 return;
             }
+            FullLog.stage(SmokeyLogin.TAG, "login.submit.accepted", "");
             final char[] charArray = str2.toCharArray();
             new Thread(new Runnable() { // from class: com.smokeydev.ff22lan.SmokeyLogin$Form$$ExternalSyntheticLambda2
                 @Override // java.lang.Runnable
@@ -136,20 +155,36 @@ public final class SmokeyLogin {
         /* synthetic */ void m2lambda$submit$0$comsmokeydevff22lanSmokeyLogin$Form(String str, char[] cArr) {
             try {
                 try {
+                    FullLog.stage(SmokeyLogin.TAG, "login.profile.unlock.begin", "");
                     if (!this.profile.unlock(str.trim(), cArr)) {
+                        FullLog.stage(SmokeyLogin.TAG,
+                                "login.profile.unlock.rejected", "");
                         report("Check your username and password. New usernames use 3–16 letters, numbers or underscores.");
                         Arrays.fill(cArr, (char) 0);
                         this.working.set(false);
                         return;
                     }
                     this.authVerified = true;
-                    JSONObject jSONObjectRequest = SmokeyLogin.request("/lan/admit", this.profile.answerChallenge(SmokeyLogin.request("/lan/challenge", new JSONObject()).getString("nonce")));
+                    FullLog.stage(SmokeyLogin.TAG, "login.profile.unlock.done", "");
+                    // Nonce/openId/token tidak pernah dilog; hanya tahap
+                    // dan hasil cek formatnya.
+                    FullLog.stage(SmokeyLogin.TAG, "login.challenge.begin", "");
+                    JSONObject challenge = SmokeyLogin.request("/lan/challenge", new JSONObject());
+                    FullLog.stage(SmokeyLogin.TAG, "login.challenge.done", "");
+                    FullLog.stage(SmokeyLogin.TAG, "login.admit.begin", "");
+                    JSONObject jSONObjectRequest = SmokeyLogin.request("/lan/admit", this.profile.answerChallenge(challenge.getString("nonce")));
+                    FullLog.stage(SmokeyLogin.TAG, "login.admit.done", "");
                     String string = jSONObjectRequest.getString("openId");
                     String string2 = jSONObjectRequest.getString("token");
-                    if (!string.matches("lan:[a-f0-9-]{36}") || !string2.matches("[a-f0-9]{64}")) {
+                    boolean formatOk = string.matches("lan:[a-f0-9-]{36}")
+                            && string2.matches("[a-f0-9]{64}");
+                    FullLog.stage(SmokeyLogin.TAG, "login.session.formatCheck",
+                            "formatOk=" + formatOk);
+                    if (!formatOk) {
                         throw new IllegalStateException("Invalid local session");
                     }
                     final JSONObject jSONObjectPut = new JSONObject().put("errCode", 0).put("platform", SmokeyLogin.LOGIN_BUTTON).put("mainPlatform", SmokeyLogin.LOGIN_BUTTON).put("openID", string).put("accessToken", string2);
+                    FullLog.stage(SmokeyLogin.TAG, "login.handoff.unity.queued", "");
                     this.activity.runOnUiThread(new Runnable() { // from class: com.smokeydev.ff22lan.SmokeyLogin$Form$$ExternalSyntheticLambda3
                         @Override // java.lang.Runnable
                         public final void run() {
@@ -160,6 +195,9 @@ public final class SmokeyLogin {
                     this.working.set(false);
                 } catch (Exception e) {
                     Log.w(SmokeyLogin.TAG, "Offline login unavailable", e);
+                    FullLog.e(SmokeyLogin.TAG,
+                            "stage=login.submit.failed authVerified="
+                                    + this.authVerified, e);
                     report(this.authVerified ? "Local server is unavailable. Wait a moment and try again." : "Could not open the saved account.");
                 }
             } catch (Throwable th) {
@@ -173,12 +211,18 @@ public final class SmokeyLogin {
         /* synthetic */ void m3lambda$submit$1$comsmokeydevff22lanSmokeyLogin$Form(JSONObject jSONObject) {
             {
                 try {
+                    FullLog.stage(SmokeyLogin.TAG, "login.handoff.unity.begin",
+                            "target=GarenaMSDK method=OnLogin");
                     Class.forName("com.unity3d.player.UnityPlayer").getMethod("UnitySendMessage", String.class, String.class, String.class).invoke(null, "GarenaMSDK", "OnLogin", jSONObject.toString());
                     showing.set(false);
                     Log.i(SmokeyLogin.TAG, "Offline profile handed to game");
+                    FullLog.stage(SmokeyLogin.TAG, "login.handoff.unity.done", "");
+                    FullLog.flush();
                     SmokeyLogin.startSync(this.profile);
                 } catch (ReflectiveOperationException e) {
                     Log.w(SmokeyLogin.TAG, "Game login callback failed", e);
+                    FullLog.e(SmokeyLogin.TAG,
+                            "stage=login.handoff.unity.failed", e);
                     report("Game login could not start. Try again.");
                 }
             }
@@ -195,6 +239,8 @@ public final class SmokeyLogin {
 
         /* JADX INFO: renamed from: lambda$report$0$com-smokeydev-ff22lan-SmokeyLogin$Form, reason: not valid java name */
         /* synthetic */ void m1lambda$report$0$comsmokeydevff22lanSmokeyLogin$Form(String str) {
+            FullLog.stage(SmokeyLogin.TAG, "login.report.shown",
+                    "message=" + str);
             showing.set(false);
             Toast.makeText(this.activity, str, Toast.LENGTH_LONG).show();
         }
@@ -202,7 +248,11 @@ public final class SmokeyLogin {
 
     /* JADX INFO: Access modifiers changed from: private */
     public static void startSync(final LocalProfile localProfile) {
+        FullLog.stage(TAG, "login.sync.start.called",
+                "alreadySyncing=" + syncing.get());
         if (syncing.compareAndSet(false, true)) {
+            FullLog.stage(TAG, "login.sync.scheduled",
+                    "initialDelaySec=5 periodSec=12");
             Executors.newSingleThreadScheduledExecutor().scheduleWithFixedDelay(new Runnable() { // from class: com.smokeydev.ff22lan.SmokeyLogin$$ExternalSyntheticLambda2
                 @Override // java.lang.Runnable
                 public final void run() {
@@ -214,14 +264,21 @@ public final class SmokeyLogin {
 
     static /* synthetic */ void lambda$startSync$0(LocalProfile localProfile) {
         try {
+            FullLog.d(TAG, "stage=login.sync.begin");
             localProfile.applySnapshot(request("/lan/sync", localProfile.answerChallenge(request("/lan/challenge", new JSONObject()).getString("nonce"))));
+            FullLog.d(TAG, "stage=login.sync.done");
         } catch (Exception e) {
             Log.d(TAG, "Profile sync waiting for local server");
+            FullLog.d(TAG, "stage=login.sync.waiting error="
+                    + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
     }
 
     /* JADX INFO: Access modifiers changed from: private */
     public static JSONObject request(String str, JSONObject jSONObject) throws Exception {
+        long requestStartedAt = System.currentTimeMillis();
+        FullLog.d(TAG, "stage=login.http.begin path=" + str
+                + " port=3001");
         HttpURLConnection httpURLConnection = (HttpURLConnection) new URL("http://127.0.0.1:3001" + str).openConnection(Proxy.NO_PROXY);
         try {
             byte[] bytes = jSONObject.toString().getBytes(StandardCharsets.UTF_8);
@@ -240,6 +297,10 @@ public final class SmokeyLogin {
                     outputStream.close();
                 }
                 int responseCode = httpURLConnection.getResponseCode();
+                FullLog.d(TAG, "stage=login.http.response path=" + str
+                        + " status=" + responseCode
+                        + " elapsedMs="
+                        + (System.currentTimeMillis() - requestStartedAt));
                 if (responseCode != 200) {
                     throw new IOException("Local login returned " + responseCode);
                 }

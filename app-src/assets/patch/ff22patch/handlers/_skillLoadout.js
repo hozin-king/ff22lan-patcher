@@ -424,8 +424,17 @@ function normalizePetState(account) {
     const id = String(num(legacyPet.id));
     pets[id] = cleanPetRecord({ ...legacyPet, ...(pets[id] || {}) }, num(id));
   }
-  let selectedPetId = num(previous.selected_pet_id || account.selected_pet_id
-    || (legacyPet && legacyPet.is_selected ? legacyPet.id : 0));
+  // Once pet_state exists it is authoritative, including an explicit
+  // deselect (selected_pet_id 0).  Falling back to the legacy
+  // account.selected_pet_id/account.pet on a zero resurrected the pet the
+  // player had just unequipped, so the lobby and the stored selection
+  // disagreed forever.  Legacy fields only migrate a pre-pet_state record.
+  const hasPetState = !!(account.pet_state
+    && typeof account.pet_state === 'object');
+  let selectedPetId = hasPetState
+    ? num(previous.selected_pet_id)
+    : num(account.selected_pet_id
+      || (legacyPet && legacyPet.is_selected ? legacyPet.id : 0));
   if (selectedPetId && !pets[String(selectedPetId)]) {
     pets[String(selectedPetId)] = cleanPetRecord({}, selectedPetId);
   }
@@ -473,10 +482,90 @@ function buildPetInfo(account, petId, opts = {}) {
     exp: record.exp || 0,
     is_selected: opts.isSelected != null ? !!opts.isSelected : id === selectedId,
     skin_id: record.skin_id || 0,
+    // Field 6 alias for the proto.PetInfo layout (see wirePetInfo).  The
+    // internal skin_id above stays the real skin for token/group use.
+    skin_id_proto: record.skin_id || 0,
     actions: [...(record.actions || [])],
     skills: cleanPetSkills(record.skills, record.selected_skill_id),
     selected_skill_id: record.selected_skill_id || 0
   };
+}
+
+// ---------------------------------------------------------------------------
+// PetInfo wire shape
+//
+// The extracted protos carry TWO PetInfo layouts that agree on
+// id/name/level/exp/actions(7)/skills(8) but not on selection:
+//   tcp.PetInfo   skin_id=5                       (no is_selected/skill)
+//   proto.PetInfo is_selected=5, skin_id=6, selected_skill_id=9
+// CSGetPetListRes / LoginProfileRes / AccountPersonalShowInfo reference
+// tcp.PetInfo in our protos, so a plain buildPetInfo object encoded with
+// is_selected and selected_skill_id silently DROPPED and the skin in
+// field 5 -- a proto-layout client reads that as is_selected=(skin!=0),
+// skin_id=0, no selected skill, and a selected pet without a skin reads
+// as not selected at all (pet missing from the lobby).  Emit both
+// layouts at once: field 5 carries the skin for a selected pet (or 1 as
+// the selection marker when it has no skin; 0 for unselected pets),
+// field 6 always carries the real skin and field 9 the selected skill.
+// A tcp-layout client ignores the unknown 6/9, a proto-layout client
+// gets is_selected/skin/skill exactly.  Fields 6/9 are added to the
+// loaded tcp.PetInfo type at runtime because the .proto files are not
+// part of this overlay.
+// ---------------------------------------------------------------------------
+
+let petWireFieldsReady = false;
+function ensurePetWireFields() {
+  if (petWireFieldsReady) return true;
+  try {
+    const { lookup, protobuf } = require('../protocol/protos');
+    const type = lookup('tcp.PetInfo');
+    if (!type || !protobuf || !protobuf.Field) return false;
+    let changed = false;
+    if (!type.fieldsById[6]) {
+      type.add(new protobuf.Field('skin_id_proto', 6, 'uint32'));
+      changed = true;
+    }
+    if (!type.fieldsById[9]) {
+      type.add(new protobuf.Field('selected_skill_id', 9, 'uint32'));
+      changed = true;
+    }
+    if (changed) {
+      // protobufjs caches generated codecs on the type (and on parents
+      // that embed it); drop them so the new fields actually encode.
+      for (const name of [
+        'tcp.PetInfo', 'CSGetPetListRes', 'LoginProfileRes',
+        'AccountPersonalShowInfo', 'tcp.AccountMatchInfo',
+        'tcp.MatchPrepareInfo'
+      ]) {
+        const t = lookup(name);
+        if (t) { delete t.encode; delete t.fromObject; delete t.toObject; }
+      }
+    }
+    petWireFieldsReady = true;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Project a buildPetInfo object onto the dual-layout wire shape. */
+function wirePetInfo(pet) {
+  if (!pet) return pet;
+  ensurePetWireFields();
+  const skinId = num(pet.skin_id_proto != null ? pet.skin_id_proto : pet.skin_id);
+  return {
+    ...pet,
+    skin_id: pet.is_selected ? (skinId || 1) : 0,
+    skin_id_proto: skinId,
+    selected_skill_id: num(pet.selected_skill_id)
+  };
+}
+
+/** Redacted pet fields for equip/token/handoff logs: ids only, no name. */
+function petLogFields(account) {
+  const pet = account ? selectedPetInfo(account) : null;
+  return `pet_id=${pet ? pet.id : 0} pet_skin_id=${pet ? pet.skin_id : 0} `
+    + `pet_skill_id=${pet ? pet.selected_skill_id : 0}`;
 }
 
 function selectedPetInfo(account) {
@@ -509,11 +598,13 @@ module.exports = {
   ownedSkillIds,
   ownsAvatar,
   ownsSkill,
+  petLogFields,
   petRecord,
   profileSkillIds,
   profilesOf,
   selectedPetInfo,
   selectedProfile,
   setSelectedPet,
-  syncSelectedItems
+  syncSelectedItems,
+  wirePetInfo
 };

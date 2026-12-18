@@ -134,6 +134,8 @@ final class PatchOverlay {
                 return context.getAssets().open(path);
             }
         };
+        FullLog.stage(TAG, "overlay.apply.begin",
+                "serverDir=" + (serverDir == null ? "null" : serverDir.getName()));
         // Complete merged server first: heals any missing/different file of
         // the built-in server. Only files that are missing or whose hash
         // differs are written; identical files are left untouched.
@@ -141,9 +143,13 @@ final class PatchOverlay {
         if (healed >= 0) {
             Log.i(TAG, "full server merged: " + healed + " file(s) written "
                     + "(missing/different only)");
+            FullLog.stage(TAG, "overlay.fullServer.done", "written=" + healed);
+        } else {
+            FullLog.stage(TAG, "overlay.fullServer.absent", "");
         }
         int count = apply(assets, serverDir);
         Log.i(TAG, "server overlay applied+verified: " + count + " files");
+        FullLog.stage(TAG, "overlay.apply.done", "files=" + count);
     }
 
     /**
@@ -180,6 +186,8 @@ final class PatchOverlay {
                 needed.put(e.dst, e);
             }
         }
+        FullLog.stage(TAG, "overlay.fullServer.manifest",
+                "entries=" + manifest.size() + " needed=" + needed.size());
         if (needed.isEmpty()) return 0;
         // Stream the archive once, writing only the needed entries,
         // each verified against the manifest before its atomic rename.
@@ -234,6 +242,7 @@ final class PatchOverlay {
                 zis.closeEntry();
             }
         }
+        FullLog.stage(TAG, "overlay.fullServer.extracted", "written=" + written);
         if (!needed.isEmpty()) {
             throw new IOException("full server archive missing " + needed.size()
                     + " manifest entries, first: " + needed.keySet().iterator().next());
@@ -317,6 +326,7 @@ final class PatchOverlay {
         try {
             return applyOrThrow(assets, serverDir);
         } catch (IOException e) {
+            FullLog.e(TAG, "stage=overlay.apply.failed", e);
             throw new IOException("server overlay FAILED, bootstrap aborted "
                     + "(partial server NOT started): " + e.getMessage(), e);
         }
@@ -329,6 +339,10 @@ final class PatchOverlay {
         File root = serverDir.getCanonicalFile();
         List<Entry> entries = readManifest(assets);
         PrevState prev = readState(root);
+        FullLog.stage(TAG, "overlay.manifest.parsed",
+                "entries=" + entries.size()
+                        + " prevCurrent=" + prev.current.size()
+                        + " prevStaleOwed=" + prev.staleOwed.size());
 
         // Phase 1: stage + verify every file. Nothing in the server tree is
         // modified yet, so a failure here leaves it exactly as it was.
@@ -339,6 +353,7 @@ final class PatchOverlay {
             throw ex;
         }
 
+        FullLog.stage(TAG, "overlay.phase1.stage.done", "files=" + entries.size());
         // Phase 2: back up originals we are about to overwrite for the
         // first time (dst not recorded by a previous successful apply).
         Map<String, Boolean> existedBefore = new HashMap<String, Boolean>();
@@ -364,6 +379,7 @@ final class PatchOverlay {
             throw ex;
         }
 
+        FullLog.stage(TAG, "overlay.phase2.backup.done", "files=" + entries.size());
         // Record intent (new applied set + stale cleanup owed) BEFORE the
         // commit, so a crash mid-commit retries with correct existedBefore
         // flags instead of mistaking just-written overlay files for
@@ -384,6 +400,8 @@ final class PatchOverlay {
             throw ex;
         }
 
+        FullLog.stage(TAG, "overlay.state.intent.written",
+                "files=" + entries.size() + " stale=" + stale.size());
         // Phase 3: commit. renameTo within the same directory is atomic and
         // replaces the destination; never delete-then-rename.
         for (Entry e : entries) {
@@ -395,6 +413,7 @@ final class PatchOverlay {
             e.tmpFile = null;
         }
 
+        FullLog.stage(TAG, "overlay.phase3.commit.done", "files=" + entries.size());
         // Phase 4: verify the merged tree on disk (count is entries.size();
         // every file present with the manifest size + SHA-256).
         for (Entry e : entries) {
@@ -411,6 +430,7 @@ final class PatchOverlay {
             }
         }
 
+        FullLog.stage(TAG, "overlay.phase4.verify.done", "files=" + entries.size());
         // Phase 5: clean stale files from the previous overlay. Only paths
         // recorded in the previous state are touched, each re-validated to
         // stay inside the server dir.
@@ -439,9 +459,12 @@ final class PatchOverlay {
             }
         }
 
+        FullLog.stage(TAG, "overlay.phase5.staleCleanup.done",
+                "stale=" + stale.size());
         // Phase 6: record the applied set last, atomically. Until this lands,
         // a retry redoes the whole (idempotent) merge + cleanup.
         writeState(root, entries, existedBefore, null);
+        FullLog.stage(TAG, "overlay.phase6.state.done", "files=" + entries.size());
         return entries.size();
     }
 
