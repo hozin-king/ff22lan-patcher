@@ -7,15 +7,20 @@ dibuka untuk training|BR, brPhase dipaksa 2 hanya lokal di
 step/relay/equip, damage dua arah dibuka, respawn bot ditangani cave,
 navigasi Bermuda diganti jaringan titik respawn training: Y lantai dari
 titik terdekat, segmen LOS/jalan yang jauh dari jaringan titik aman
-ditolak (tidak tembus dinding/cover), bot maks 20.
+ditolak (tidak tembus dinding/cover), bot maks 20. Spawn/route TIDAK
+acak bersama: 40 dari 42 titik respawn dipartisi jadi 20 wilayah
+(spawn,patroli) yang berbeda per bot (lihat TERRITORY), bot berpatroli
+bolak-balik di wilayahnya dan respawn pulang ke titik spawn wilayahnya,
+sehingga 20 bot tetap tersebar di seluruh map dan route tidak menumpuk
+di satu area (goal acak lama membuat semua bot berkumpul).
 
 Cave code ditaruh di padding nol sesudah .text (VA 0x590600) dan
 LOAD R E diperluas filesz/memsz 0x580580 -> 0x582600.
 
 Env saat runtime:
   MATCH_BOT=1                       wajib (mengaktifkan bot BR)
-  MATCH_BR_BOTS=<total entity>      opsional; training dicap total 5
-                                    (1 pemain + maks 4 bot)
+  MATCH_BR_BOTS=<total entity>      opsional; training dicap total 21
+                                    (1 pemain + maks 20 bot)
   MATCH_BR_BOT_DIFFICULTY=-1        Diam (bot spawn, tidak bergerak/
                                     menembak, tetap bisa ditembak/respawn)
   MATCH_BR_BOT_DIFFICULTY=0         Santai (hit chance dasar 0.22)
@@ -49,6 +54,23 @@ TYPE_LIFE = 0xc355c8             # map[uint32]uint8
 TYPE_HP = 0xc358f8               # map[uint32]uint16
 GROUND_Y = 8.61                  # y titik respawn training
 FACE_TARGET = (63.25, 11.6, 16.43)  # spawn default training
+
+# Wilayah per bot: (indeks titik spawn, indeks titik patroli) dari 42
+# titik respawn training. 40 titik dipakai tepat sekali (39/41 adalah
+# duplikat atap XZ titik 38/36, sengaja tidak dipakai); pasangan dipilih
+# dari koordinat asli slice respawn agar: jarak antar-spawn >= 11,9 m
+# (cara lama i*2+3 hanya >= 7,1 m dan 4 bot berjejal di baris utara
+# z~80), jarak spawn<->patroli 8,4-27,0 m, dan segmen patroli selalu
+# <= 8,4 m dari jaringan titik aman (batas seg_blocked 9 m) sehingga
+# route tidak tertolak trace di tengah jalan. Bot i memakai wilayah i
+# (team unik 20+i yang dipasang spawn_wrap); goal roam/zone bergantian
+# spawn<->patroli wilayahnya sendiri, bukan titik acak bersama.
+TERRITORY = (
+    (5, 0), (2, 1), (3, 15), (4, 22), (6, 31),
+    (7, 8), (30, 9), (11, 10), (12, 35), (13, 34),
+    (14, 37), (24, 16), (17, 21), (18, 33), (19, 20),
+    (23, 27), (25, 40), (26, 32), (28, 29), (38, 36),
+)
 
 
 class Asm:
@@ -107,7 +129,10 @@ class Asm:
     def faddd(self, rd, rn, rm): self.emit(0x1E602800 | (rm << 16) | (rn << 5) | rd)
     def fsubd(self, rd, rn, rm): self.emit(0x1E603800 | (rm << 16) | (rn << 5) | rd)
     def fmuld(self, rd, rn, rm): self.emit(0x1E600800 | (rm << 16) | (rn << 5) | rd)
-    def fcmpd(self, rn, rm): self.emit(0x1E602020 | (rm << 16) | (rn << 5))
+    # Basis 0x1E602000 (bukti: fcmp d2,d0 asli = 0x1E602040). Basis lama
+    # 0x1E602020 membuat Rn jadi rn|1: nearest_pt membandingkan komponen
+    # Z saja dan cek beda-lantai seg_blocked selalu lolos.
+    def fcmpd(self, rn, rm): self.emit(0x1E602000 | (rm << 16) | (rn << 5))
     def fabsd(self, rd, rn): self.emit(0x1E60C000 | (rn << 5) | rd)
     def adrp(self, rd, addr):
         imm = ((addr & ~0xFFF) - (self.pc & ~0xFFF)) >> 12
@@ -121,6 +146,7 @@ class Asm:
     def tbnz(self, rt, bit, t): self.fix('tbnz', t, (rt, bit))
     def cbz(self, rt, t): self.fix('cbz', t, rt)
     def ldrdlit(self, rt, t): self.fix('ldrdlit', t, rt)
+    def adr(self, rd, t): self.fix('adr', t, rd)
 
     def frame(self, size):
         self.subi(31, 31, size)
@@ -158,6 +184,10 @@ class Asm:
             elif kind == 'ldrdlit':
                 assert off % 4 == 0 and -(1 << 20) <= off < (1 << 20)
                 out.append(0x5C000000 | (((off >> 2) & 0x7FFFF) << 5) | extra)
+            elif kind == 'adr':
+                assert -(1 << 20) <= off < (1 << 20)
+                out.append(0x10000000 | ((off & 3) << 29)
+                           | (((off >> 2) & 0x7FFFF) << 5) | extra)
             else:
                 raise AssertionError(kind)
         return b''.join(struct.pack('<I', w) for w in out)
@@ -412,30 +442,106 @@ def build_cave():
         a.ret()
     nav_entry('nav_eject', 0x4fde60, eject_body)
 
-    def roam_body(tag):                      # titik respawn training acak
-        a.frame(0x30)
-        a.movx(0, 42)
-        a.bl(F['randIntn'])
-        a.adrp(16, RESPAWN_POINTS)
-        a.addi(16, 16, RESPAWN_POINTS & 0xFFF)
-        a.ldp(17, 22, 16, 0)              # ptr, len
-        a.emit(0xEB16001F)                # cmp x0,x22
-        a.bcond(0x2, 'roam_fallback_' + tag)     # b.hs
-        a.addshift(17, 17, 0, 3)
-        a.addshift(17, 17, 0, 4)          # ptr + idx*24
-        a.ldrd(0, 17, 0)
-        a.ldrd(1, 17, 8)
-        a.ldrd(2, 17, 16)
-        a.unframe(0x30)
-        a.ret()
-        a.label('roam_fallback_' + tag)
+    # Goal wilayah per bot (pengganti titik acak bersama yang membuat
+    # semua bot berkumpul): bot i (team 20+i) berpatroli bolak-balik
+    # titik spawn<->patroli TERRITORY[i] saja. Leaf tanpa call/frame:
+    # tidak menyentuh sp, jadi tidak ada risiko morestack arg-area.
+    # x1=bot; cache goal roam di bot+0x2e8, zone di bot+0x208.
+    def goal_body(tag, cache_off, sticky):
+        a.ldrb(16, 1, 5)                  # team unik 20+i
+        a.subi(16, 16, 20)
+        a.cmpi(16, 20)
+        a.bcond(0x2, 'goal_fallback_' + tag)     # b.hs: bukan bot wilayah
+        a.adr(17, 'territory_table')
+        a.addshift(17, 17, 16, 1)         # &TERRITORY[i]
+        a.ldrb(19, 17, 0)                 # idx spawn
+        a.ldrb(20, 17, 1)                 # idx patroli
+        a.adrp(21, RESPAWN_POINTS)
+        a.addi(21, 21, RESPAWN_POINTS & 0xFFF)
+        a.ldp(21, 22, 21, 0)              # ptr, len titik respawn
+        a.emit(0xEB16027F)                # cmp x19,x22
+        a.bcond(0x2, 'goal_fallback_' + tag)
+        a.emit(0xEB16029F)                # cmp x20,x22
+        a.bcond(0x2, 'goal_fallback_' + tag)
+        # d18/d19 = patroli XZ, d20/d21 = spawn XZ, d16/d17 = cache XZ
+        a.addshift(23, 21, 20, 3)
+        a.addshift(23, 23, 20, 4)
+        a.ldrd(18, 23, 0)
+        a.ldrd(19, 23, 16)
+        a.addshift(23, 21, 19, 3)
+        a.addshift(23, 23, 19, 4)
+        a.ldrd(20, 23, 0)
+        a.ldrd(21, 23, 16)
+        a.ldrd(16, 1, cache_off)
+        a.ldrd(17, 1, cache_off + 16)
+
+        def dist2_to_cache(px, pz):
+            a.fsubd(22, 16, px)
+            a.fmuld(22, 22, 22)
+            a.fsubd(23, 17, pz)
+            a.fmuld(23, 23, 23)
+            a.faddd(22, 22, 23)
+
+        def dist2_bot_to(px, pz):
+            a.ldrd(22, 1, 0x130)          # bot.pos.x
+            a.fsubd(22, 22, px)
+            a.fmuld(22, 22, 22)
+            a.ldrd(23, 1, 0x140)          # bot.pos.z
+            a.fsubd(23, 23, pz)
+            a.fmuld(23, 23, 23)
+            a.faddd(22, 22, 23)
+
+        if not sticky:
+            # Roam dipanggil hanya saat tiba/kedaluwarsa: ganti ujung.
+            dist2_to_cache(18, 19)
+            a.ldrdlit(23, 'const_one')
+            a.fcmpd(22, 23)
+            a.bcond(0x9, 'goal_spawn_' + tag)    # b.ls: cache=patroli
+            a.b('goal_patrol_' + tag)
+        else:
+            # Zone dipanggil tiap tick: pegang goal cache sampai bot
+            # tiba (<3,5 m), baru ganti ujung. Goal acak per tick lama
+            # membuat arah gerak semua bot rata-rata ke centroid map.
+            dist2_to_cache(18, 19)
+            a.ldrdlit(23, 'const_one')
+            a.fcmpd(22, 23)
+            a.bcond(0x8, 'goal_cache_spawn_' + tag)   # b.hi
+            dist2_bot_to(18, 19)
+            a.ldrdlit(23, 'const_arrive2')
+            a.fcmpd(22, 23)
+            a.bcond(0x8, 'goal_patrol_' + tag)        # belum tiba
+            a.b('goal_spawn_' + tag)
+            a.label('goal_cache_spawn_' + tag)
+            dist2_to_cache(20, 21)
+            a.ldrdlit(23, 'const_one')
+            a.fcmpd(22, 23)
+            a.bcond(0x8, 'goal_patrol_' + tag)        # cache asing/kosong
+            dist2_bot_to(20, 21)
+            a.ldrdlit(23, 'const_arrive2')
+            a.fcmpd(22, 23)
+            a.bcond(0x8, 'goal_spawn_' + tag)         # belum tiba
+            a.b('goal_patrol_' + tag)
+
+        for name, idx_reg in (('patrol', 20), ('spawn', 19)):
+            a.label('goal_%s_%s' % (name, tag))
+            a.addshift(23, 21, idx_reg, 3)
+            a.addshift(23, 23, idx_reg, 4)   # &titik[idx]
+            a.ldrd(0, 23, 0)
+            a.ldrd(1, 23, 8)
+            a.ldrd(2, 23, 16)
+            a.strd(0, 1, cache_off)       # cache goal wilayah
+            a.strd(1, 1, cache_off + 8)
+            a.strd(2, 1, cache_off + 16)
+            a.ret()
+        a.label('goal_fallback_' + tag)
         a.ldrdlit(0, 'const_face_x')
         a.ldrdlit(1, 'const_ground_y')
         a.ldrdlit(2, 'const_face_z')
-        a.unframe(0x30)
         a.ret()
-    nav_entry('nav_roam', 0x4f0180, lambda: roam_body('roam'))
-    nav_entry('nav_zone_goal', 0x4f04e0, lambda: roam_body('zone'))
+    nav_entry('nav_roam', 0x4f0180,
+              lambda: goal_body('roam', 0x2e8, sticky=False))
+    nav_entry('nav_zone_goal', 0x4f04e0,
+              lambda: goal_body('zone', 0x208, sticky=True))
 
     # --- setBotPathGoal training: direct steer, navPath dikosongkan ---
     a.label('path_goal')                  # ganti ldr d3,[x1,#0x300]
@@ -476,10 +582,13 @@ def build_cave():
     a.addshift(2, 2, 1, 3)
     a.ldrx(2, 2, 0)
     a.strx(2, SP, 0x48)                   # bot
-    # posisi = titik[i*2+3]; i<20 sehingga maks 41, tersebar 42 titik
-    a.movx(16, 2)
-    a.mulx(0, 1, 16)
-    a.addi(0, 0, 3)
+    # posisi = titik spawn wilayah i (TERRITORY[i][0]); 20 titik spawn
+    # berbeda dan tersebar di seluruh map (jarak antar-spawn >= 11,9 m)
+    a.cmpi(1, 20)
+    a.bcond(0x2, 'spawn_next')            # b.hs: di luar tabel wilayah
+    a.adr(16, 'territory_table')
+    a.addshift(16, 16, 1, 1)             # &TERRITORY[i]
+    a.ldrb(0, 16, 0)                     # idx titik spawn
     a.adrp(16, RESPAWN_POINTS)
     a.addi(16, 16, RESPAWN_POINTS & 0xFFF)
     a.ldp(17, 22, 16, 0)
@@ -514,6 +623,11 @@ def build_cave():
     a.strb(16, 3, 0x5)                    # bot.team
     a.strb(16, 3, 0xbc)                   # pl.TeamIdx
     a.strb(31, 3, 0x1a8)                  # physx=0
+    # kosongkan goal warisan spawn BR (zone 0x208, roam 0x2e8, nav
+    # 0x300) agar route pertama dipilih dari wilayah bot ini sendiri
+    for off in (0x208, 0x210, 0x218, 0x220,
+                0x2e8, 0x2f0, 0x2f8, 0x300, 0x308, 0x310):
+        a.strx(31, 3, off)
     a.movx(16, 301)
     a.strw(16, 3, 0x2a8)                  # vestData tier1
     a.movx(16, 201)
@@ -590,9 +704,17 @@ def build_cave():
     a.ldrx(3, SP, 0x70)
     a.ldrh(16, 3, 0xc8)
     a.strh(16, 0, 0)
-    # posisi titik respawn acak
-    a.movx(0, 42)
-    a.bl(F['randIntn'])
+    # posisi pulang ke titik spawn wilayah bot ini (team 20+i), bukan
+    # titik acak bersama: respawn tidak mengumpul di satu area.
+    # Frame 0x90/lokal tidak berubah; satu call randIntn hilang.
+    a.ldrx(3, SP, 0x68)   # bot
+    a.ldrb(16, 3, 5)                      # team unik 20+i
+    a.subi(16, 16, 20)
+    a.cmpi(16, 20)
+    a.bcond(0x2, 'respawn_reset')         # b.hs: di luar tabel wilayah
+    a.adr(17, 'territory_table')
+    a.addshift(17, 17, 16, 1)             # &TERRITORY[i]
+    a.ldrb(0, 17, 0)                      # idx titik spawn wilayah
     a.adrp(16, RESPAWN_POINTS)
     a.addi(16, 16, RESPAWN_POINTS & 0xFFF)
     a.ldp(17, 22, 16, 0)
@@ -636,6 +758,11 @@ def build_cave():
     a.strx(31, 3, 0x2e0)                  # state
     a.strx(31, 3, 0x320)                  # navPath len
     a.strx(31, 3, 0x330)                  # pathStep
+    # kosongkan cache goal agar route sesudah respawn mulai lagi dari
+    # titik patroli wilayahnya (zone 0x208, roam 0x2e8, nav 0x300)
+    for off in (0x208, 0x210, 0x218, 0x220,
+                0x2e8, 0x2f0, 0x2f8, 0x300, 0x308, 0x310):
+        a.strx(31, 3, off)
     # NotifyRevive(ent, yawByte(face), pos) cmd 0x184
     a.ldrd(0, 3, 0x160)
     a.ldrd(1, 3, 0x168)
@@ -694,6 +821,15 @@ def build_cave():
     data_double('const_q1', 0.25)
     data_double('const_q2', 0.5)
     data_double('const_q3', 0.75)
+    data_double('const_one', 1.0)         # toleransi cache goal 1 m
+    data_double('const_arrive2', 12.25)   # tiba bila jarak < 3,5 m
+    # Tabel wilayah 20x2 byte (spawn,patroli); 40 byte = 10 kata.
+    assert len(TERRITORY) == 20
+    flat = [idx for pair in TERRITORY for idx in pair]
+    assert len(set(flat)) == 40 and all(0 <= idx < 42 for idx in flat)
+    a.label('territory_table')
+    a.words.append(('data', bytes(flat)))
+    a.words.extend([('skip',)] * 9)
 
     # resolve manual agar data 8-byte ikut
     out = bytearray()
@@ -726,6 +862,10 @@ def build_cave():
             elif kind == 'ldrdlit':
                 assert off % 4 == 0 and -(1 << 20) <= off < (1 << 20), (kind, hex(pc), hex(addr))
                 word = 0x5C000000 | (((off >> 2) & 0x7FFFF) << 5) | extra
+            elif kind == 'adr':
+                assert -(1 << 20) <= off < (1 << 20), (kind, hex(pc), hex(addr))
+                word = (0x10000000 | ((off & 3) << 29)
+                        | (((off >> 2) & 0x7FFFF) << 5) | extra)
             else:
                 raise AssertionError(kind)
             out += struct.pack('<I', word)
@@ -776,6 +916,14 @@ def sites(labels):
         0x52d01c: ('870300b4', cbz_word(0x52d01c, 7, 0x52d038)),
         # respawn bot
         0x52d498: ('e7fbffb4', cbz_word(0x52d498, 7, L['respawn_bot'])),
+        # weapon rack/shop: handleTrainingEnterShop menolak cmd 466
+        # (interaksi entity/teleport door, di-route ke handler ini)
+        # bila enter=1 -- persis interaksi ambil senjata -- sehingga
+        # daftar shop (cmd 323/322) tidak pernah terkirim dan UI
+        # pilih senjata tidak terbuka. tbz enter,0 -> b tak bersyarat
+        # ke pengiriman daftar; cmd 334 enter=0 (keluar shop) tetap
+        # ditolak guard sebelumnya, enter=1 tetap terkirim.
+        0x52e350: ('80000036', branch_word(0x52e350, 0x52e360)),
         0x4efd24: ('238041fd', b(0x4efd24, 'path_goal')),
         # nav entry (ldr x16,[x28,#0x10])
         0x4fceb0: ('900b40f9', b(0x4fceb0, 'nav_segment_blocked')),

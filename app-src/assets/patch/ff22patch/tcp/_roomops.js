@@ -121,11 +121,16 @@ async function companionAccounts(reqObj, ctx, group) {
       // record itself rather than leaving the teammate behind.
       const m = group.members.find((x) => Number(x.account_id) === id);
       if (m) {
-        acc = {
-          uid: id, account_id: id, nickname: m.nickname || 'Player',
-          region: m.region || ctx.account.region, rank: m.rank || 0,
-          selected_items: { head_pic: m.head_pic || 0, banner_id: m.banner_id || 0 }
-        };
+        acc = matchmaker.accountFromSnapshot({
+          ...m, uid: id, account_id: id,
+          region: m.region || ctx.account.region,
+          selected_items: {
+            avatar_id: m.avatar_id || 0, skin_color: m.skin_color || 0,
+            clothes: m.clothes || [], slots: m.slots || [],
+            shows: m.shows || [], head_pic: m.head_pic || 0,
+            banner_id: m.banner_id || 0
+          }
+        });
       }
     }
     if (acc) out.push(acc);
@@ -208,12 +213,21 @@ async function enterRoom(reqObj, ctx, opts = {}) {
     room_info: rooms.toRoomInfo(room)
   });
 
-  // Spectating a match already running: hand off immediately.
+  // Spectating a match already running: hand off immediately. The
+  // recorded address is the STARTER's host; hand the spectator the
+  // address on their own socket host instead (embedded static path),
+  // so a guest spectator is not sent to 127.0.0.1/relay. A fleet
+  // address (host part is not a LAN/loopback stamp we recognise as
+  // ours) is kept as recorded.
   if (role === ROLE_SPECTATOR && Number(room.state) === rooms.ROOM_STATE.INGAME
       && room.last_match_id && room.last_server_addr) {
-    pushSuss(ctx.account, room, room.last_match_id, room.last_server_addr, joiner);
+    const ownAddr = ctx.localAddress
+      && /^(127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(String(room.last_server_addr))
+      ? matchmaker.staticAddr(ctx.localAddress)
+      : room.last_server_addr;
+    pushSuss(ctx.account, room, room.last_match_id, ownAddr, joiner);
     ctx.logger.info(`[room] spectate ingame room=${room.id} uid=${ctx.account.uid} ` +
-      `-> match=${room.last_match_id} ${room.last_server_addr}`);
+      `-> match=${room.last_match_id} ${ownAddr}`);
   }
   return { room, joiner, joiners };
 }
@@ -225,9 +239,16 @@ function pushSuss(account, room, matchId, serverAddr, member) {
   // honours it seats them as observer, one that ignores it spawns them
   // as a player — either way the handoff lands them in the match.
   const tokenAccount = isSpec ? { ...account, role: ROLE_SPECTATOR } : account;
+  // Normalise Training rooms (stale map 1) and carry the room's
+  // group_mode into the token so token and suss agree (duo rooms
+  // used to mint token group_mode 3 against suss 1).
+  const mode = matchmaker.normalizeMode({
+    map_id: room.map_id, game_mode: room.game_mode,
+    match_mode: ROOM_MATCH_MODE, difficulty: 0,
+    group_mode: Number(room.group_mode || 0)
+  });
   const prepareToken = matchmaker.buildPrepareToken(
-    tokenAccount, matchId, isSpec ? 0 : (member && member.group_id) || 0,
-    { map_id: room.map_id, game_mode: room.game_mode, match_mode: ROOM_MATCH_MODE, difficulty: 0 });
+    tokenAccount, matchId, isSpec ? 0 : (member && member.group_id) || 0, mode);
   rooms.pushToAccount(account.uid || account.account_id, ECustomRoom.MATCHMAKINGSUSS_NTF,
     'MatchmakingSussNtf', {
       match_id: matchId,
@@ -235,8 +256,8 @@ function pushSuss(account, room, matchId, serverAddr, member) {
       secret: MATCH_SECRET,
       prepare_token: prepareToken,
       sleep_ms: 1,
-      map_id: room.map_id,
-      game_mode: room.game_mode,
+      map_id: mode.map_id,
+      game_mode: mode.game_mode,
       // Same normalisation as the prepare token: non-BR modes agree on 3.
       group_mode: Number(room.game_mode) !== 1 && !Number(room.group_mode)
         ? 3 : Number(room.group_mode || 0),

@@ -10,7 +10,8 @@
 'use strict';
 
 const { getRepo } = require('../db/repo');
-const { requireAccount, buildAccountInfoBasic, selectedProfile, buildSocialInfo } = require('./_shared');
+const { requireAccount, buildAccountInfoBasic, buildSocialInfo } = require('./_shared');
+const { normalizeAccountLoadout } = require('./_skillLoadout');
 const dummy = require('./_dummy');
 
 async function handleGetPlayerPersonalShow(reqObj, ctx) {
@@ -42,7 +43,7 @@ async function handleGetPlayerPersonalShow(reqObj, ctx) {
       });
   }
 
-  const prof = selectedProfile(acc);
+  const prof = normalizeAccountLoadout(acc);
   if (prof) {
     res.profile_info = {
       avatar_id: prof.avatar_id || 0,

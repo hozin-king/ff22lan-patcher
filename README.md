@@ -12,7 +12,7 @@ Pilih APK asli di perangkat, patcher menyisipkan patch dan menghasilkan APK
 terpatch siap pasang — tanpa unduh ulang game besar, tanpa unggah APK ke mana pun.
 
 Patcher-nya kecil: server lengkap (15 MB) tidak tertanam, melainkan
-diunduh sekali dari aset rilis GitHub tag `server-v1`, diverifikasi
+diunduh sekali dari aset rilis GitHub tag `server-v2`, diverifikasi
 SHA-256, lalu disimpan sebagai cache di aplikasi (patch berikutnya
 tanpa unduh). Lihat [server-full/README.md](server-full/README.md).
 
@@ -30,6 +30,7 @@ tanpa unduh). Lihat [server-full/README.md](server-full/README.md).
   membalas bila disebut namanya / kata kunci mabar-guild-room.
 - Room list ramai (8 room dummy) dan bisa dimasuki.
 - Mode dibuka: Lone Wolf (11/43) + CS-Ranked, selain BR/BR-Ranked/CS/Training.
+- Skill karakter aktif/pasif disinkronkan dari profil ke lobby dan token semua mode; pilihan pet/nama/skill/skin persisten (efek skill pet di match belum terbukti).
 - Bot match memakai AI BR: Training ada musuh bergerak+menembak, mati/respawn,
   pilihan Diam/Santai/Normal/Brutal; Clash Squad terisi tepat 4v4 (scoreboard
   8 pemain, spawn sisi sendiri, tanpa friendly-fire, spectator sesudah mati,
@@ -41,7 +42,7 @@ tanpa unduh). Lihat [server-full/README.md](server-full/README.md).
 - Undangan lobby dummy: dummy yang diundang langsung siap, tombol mulai kapten
   aktif; bila kapten dummy, sesudah pemain asli siap matchmaking mulai otomatis.
 - Server bawaan game + overlay perbaikan digabung lengkap saat patch
-  (57 berkas, manifest hash, fail-closed: overlay gagal = server tidak jalan,
+  (72 berkas, manifest hash, fail-closed: overlay gagal = server tidak jalan,
   bukan jalan setengah).
 - BR duo/squad: bot teammate dan manusia setim turun mengikuti pemegang
   kendali (manusia pertama tim); tanda map/transfer leader klien belum
@@ -52,6 +53,11 @@ tanpa unduh). Lihat [server-full/README.md](server-full/README.md).
   lama via pidfile/MATCH_STOP_FILE, verifikasi bind UDP 10100, restart
   otomatis bila mati), host match guest dari alamat socket lokal (bukan
   pin 127.0.0.1), dan relay UDP guest tahan error per paket.
+- v2.8.0: bot Training tersebar per wilayah (anti-menumpuk) + pintu
+  masuk/weapon rack diperbaiki, spawn CS di dalam kotak merah fence,
+  crash/diam CS diperbaiki (frame broadcast_pri + reset timer antar-ronde),
+  skill loadout tersinkron penuh (overlay 72 berkas), dan handoff BR
+  (TTL token, alamat host, supervisor matchserver) diperkuat.
 
 ## Cara pakai
 

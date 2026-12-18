@@ -145,3 +145,66 @@ kecil di dekat titik aman masih bisa tertembus. Belum uji perangkat.
 v2.6.0: frame spawn_wrap 0x80 (bot 0x48/i 0x50/m 0x58), respawn_bot
 0x90 (lokal +0x20), dan len slice di x22 (bukan x18) — morestack
 arg-area aman, ukuran cave/instruksi sama.
+
+## v3 (18 Des 2026): wilayah per bot, anti-menumpuk
+
+Screenshot map menunjukkan 20 bot menumpuk di satu area. Akarnya:
+spawn i*2+3 menaruh 4 bot berjejal di baris utara z~80 (jarak
+antar-spawn minimum hanya 7,1 m), goal roam/zone adalah titik acak
+bersama dari 42 titik (zone goal bahkan diacak ulang tiap tick,
+sehingga arah gerak semua bot rata-rata menuju centroid map), dan
+respawn acak bersama. Perbaikan di `patch_training_br_bot.py`:
+40 dari 42 titik respawn dipartisi jadi 20 wilayah (spawn,patroli)
+berbeda per bot (`TERRITORY`; 39/41 duplikat atap XZ tidak dipakai).
+Jarak antar-spawn minimum 11,97 m, bbox spawn x -35,5..48,3 /
+z 13,9..89,4 (seluruh map), kaki patroli 8,4-27,0 m dan segmennya
+maks 8,39 m dari jaringan titik aman (batas seg_blocked 9 m).
+Goal roam bergantian spawn<->patroli wilayah sendiri (cache
+bot+0x2e8), goal zone lengket pada cache bot+0x208 sampai bot tiba
+<3,5 m baru ganti ujung, respawn pulang ke titik spawn wilayahnya,
+dan cache goal warisan BR dikosongkan saat spawn/respawn. Goal body
+leaf tanpa call/frame (tidak menyentuh sp); frame spawn_wrap 0x80
+dan respawn_bot 0x90 tidak berubah. Cave 2464 -> 3000 byte;
+label nav_zone_goal/path_goal/spawn_wrap/respawn_bot bergeser,
+konstanta rantai di `cs-patch/patch_cs_bots.py` (TRAIN_LABEL,
+TRAIN_SITES, TRAIN_CAVE_SHA256) diregenerasi dan rantai
+training->CS->behavior->ranked pintar->plane-drop dijalankan ulang
+(situs difficulty ranked direvert demi UI seperti integrasi lama),
+`MatchServerPatches.java` + `integration-work/final.so` diperbarui.
+Sekalian diperbaiki encoding `fcmpd` (basis 0x1E602020 -> 0x1E602000;
+yang lama membuat Rn=rn|1 sehingga nearest_pt membandingkan komponen
+Z saja dan cek beda-lantai seg_blocked selalu lolos). Batas jujur:
+tempur tetap bisa menarik bot tetangga mengejar target; jangkar
+wilayah mengembalikan bot ke areanya sesudahnya, bukan mencegah
+kontak tempur. Belum uji perangkat.
+
+## Perbaikan weapon rack/shop (18 Des 2026)
+
+Audit handler ambil senjata Training (`libmatchserver.so` final,
+simbol Go utuh): route ada dan bukan stub — cmd 334
+(`ENTERINVERTORYSHOP`) dan cmd 466 (interaksi entity/teleport door)
+keduanya di-route `routeMatch` ke `handleTrainingEnterShop`
+(0x52e200), yang membalas daftar shop cmd 323 (show) / 322
+(exchange) dari katalog senjata 62 item + ammo; memilih item cmd 326
+di-route ke `handleTrainingRequestAddInv` (grant + sukses 324/325),
+QuickBuy 585/586 juga utuh. Relay UDP generik (buffer 64K, tanpa
+filter cmd) dan overlay JS server-patch tidak menangani pesan ini
+(mode Training map 7/mode 23 sudah benar), jadi bukan relay/stub.
+
+Akar gagalnya guard di handler itu sendiri (training.go:424-428):
+cmd 334 dengan `enter=0` (keluar shop) ditolak — benar — tetapi
+cmd 466 dengan `enter=1` JUGA ditolak tanpa balasan, padahal 466
+adalah interaksi entity di weapon rack dan satu-satunya alasan
+route 466 ke handler ini adalah membuka shop. Hasilnya daftar
+senjata tidak pernah terkirim saat rack diinteraksi.
+
+Perbaikan satu instruksi di situs 0x52e350: `tbz w0,#0,0x52e360`
+(80000036) menjadi `b 0x52e360` (04000014), sehingga 466 selalu
+mengirim daftar shop (enter=0 pun sebelumnya sudah mengirim; kini
+enter=1 juga). Jalur 334 tidak berubah. Situs ditambahkan ke
+`patch_training_br_bot.py` (total 35 situs), `TRAIN_SITES` di
+`cs-patch/patch_cs_bots.py`, dan `MatchServerPatches.java`
+(offset berkas 0x51e350). Belum uji perangkat: yang diharapkan di
+log `[mm-udp] TRAINING cmd=466 open shop=1001 enter=true` diikuti
+`cmd=323 ... shop=1001 n=68`, lalu `cmd=326 add item=...` saat
+senjata dipilih.

@@ -17,14 +17,16 @@ const dummy = require('../../handlers/_dummy');
 // bots fill their seats). Stock copy otherwise.
 
 function modeFromGroup(group, ctx) {
-  return {
+  // Normalise stale group-record triples (Training changed from BR
+  // without maps) before they reach the queue (see matchmaker).
+  return matchmaker.normalizeMode({
     map_id: (Array.isArray(group.map_ids) && group.map_ids[0]) || 1,
     game_mode: group.game_mode || 1,
     match_mode: group.match_mode || 1,
     difficulty: group.difficulty || 0,
     group_mode: group.group_mode != null ? group.group_mode : 0,
     host: (ctx && ctx.localAddress) || ''
-  };
+  });
 }
 
 async function resolveGroupMemberAccounts(group, callerAccount) {
@@ -38,12 +40,16 @@ async function resolveGroupMemberAccounts(group, callerAccount) {
     } else {
       let acc = await getRepo().getById(Number(m.account_id)).catch(() => null);
       if (!acc) {
-        acc = {
-          uid: Number(m.account_id), account_id: Number(m.account_id),
-          nickname: m.nickname || 'Player', region: m.region || callerAccount.region,
-          rank: m.rank || 0,
-          selected_items: { head_pic: m.head_pic || 0, banner_id: m.banner_id || 0 }
-        };
+        acc = matchmaker.accountFromSnapshot({
+          ...m, uid: Number(m.account_id), account_id: Number(m.account_id),
+          region: m.region || callerAccount.region,
+          selected_items: {
+            avatar_id: m.avatar_id || 0, skin_color: m.skin_color || 0,
+            clothes: m.clothes || [], slots: m.slots || [],
+            shows: m.shows || [], head_pic: m.head_pic || 0,
+            banner_id: m.banner_id || 0
+          }
+        });
       }
       out.push(acc);
     }
@@ -190,16 +196,17 @@ const startHandler = {
       const mode = modeFromGroup(group, ctx);
       const accounts = await resolveGroupMemberAccounts(group, ctx.account);
       matchmaker.enqueueParty(accounts, mode, group.id);
+      const avgWait = matchmaker.isTrainingMode(mode) ? 1 : 15;
       groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
         group_info: info,
-        avg_wait_time_sec: 15
+        avg_wait_time_sec: avgWait
       });
       groups.broadcast(group, null, EMatchmaking.START_NTF, 'tcp.MatchmakingStartNtf', {
-        map_ids: info.map_ids,
-        game_mode: info.game_mode,
-        difficulty: info.difficulty,
-        match_mode: info.match_mode,
-        avg_wait_time_sec: 15
+        map_ids: matchmaker.isTrainingMode(mode) ? [mode.map_id] : info.map_ids,
+        game_mode: mode.game_mode,
+        difficulty: mode.difficulty,
+        match_mode: mode.match_mode,
+        avg_wait_time_sec: avgWait
       }, EProtocol.MATCHMAKING);
       return {};
     });

@@ -24,6 +24,7 @@ const {
 } = require('../handlers/_economy');
 const { AVATAR_SPECS, BLOCKED_AVATARS, ensureAvatarProfile } = require('../db/avatars');
 const { syncAllLinkedAvatarSkillSlots } = require('../handlers/_avatarSkills');
+const { normalizeAccountLoadout } = require('../handlers/_skillLoadout');
 
 const STATE_ONGOING = 0;
 const STATE_REACHED = 1;
@@ -684,6 +685,10 @@ async function redeemUnlockAllCode(playerKey, code) {
     if (acc.profile && Array.isArray(acc.profile.profiles)) {
       syncAllLinkedAvatarSkillSlots(acc.profile.profiles);
     }
+    // Repair slot 0/passives and rebuild selected_items.slots immediately;
+    // unlock-all previously left the lobby loadout pointing at zero/stale
+    // skill slots until the player manually re-selected a character.
+    normalizeAccountLoadout(acc, { openPassiveSlots: true });
 
     let bonusGems = 0;
     let bonusCoins = 0;

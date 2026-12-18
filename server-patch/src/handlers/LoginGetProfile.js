@@ -1,0 +1,52 @@
+'use strict';
+
+/** LoginGetProfile overlay: profiles, owned skills, and the selected pet
+ * all come from the same normalised loadout state.  The stock handler read
+ * account.pet, which SelectPet never populated. */
+
+const { getRepo } = require('../db/repo');
+const { buildAvatarProfile } = require('./_shared');
+const { BLOCKED_AVATARS } = require('../db/avatars');
+const {
+  isUnlockAll,
+  normalizeAccountLoadout,
+  ownedSkillIds,
+  profilesOf,
+  selectedPetInfo
+} = require('./_skillLoadout');
+
+async function accountFromToken(ctx) {
+  const auth = (ctx.req && ctx.req.headers && ctx.req.headers.authorization) || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  return token ? getRepo().getByToken(token) : null;
+}
+
+async function handleLoginGetProfile(reqObj, ctx) {
+  const account = ctx.account || (await accountFromToken(ctx));
+  if (!account) return {};
+  normalizeAccountLoadout(account, {
+    ensureUnlockAllProfiles: isUnlockAll(account),
+    openPassiveSlots: isUnlockAll(account)
+  });
+  try { await getRepo().save(account); } catch (_) { /* read still succeeds */ }
+
+  const profiles = profilesOf(account)
+    .filter((p) => !BLOCKED_AVATARS.has(Number(p && p.avatar_id)))
+    .map(buildAvatarProfile);
+  const pet = selectedPetInfo(account);
+  return {
+    profile_res: { profiles },
+    skill_res: { account_id: account.uid, skills: ownedSkillIds(account) },
+    pet_info: pet || {
+      id: 0, name: '', level: 0, exp: 0, is_selected: false,
+      skin_id: 0, actions: [], skills: [], selected_skill_id: 0
+    }
+  };
+}
+
+module.exports = {
+  endpoint: 'LoginGetProfile',
+  reqType: 'Empty',
+  resType: 'LoginProfileRes',
+  handler: handleLoginGetProfile
+};

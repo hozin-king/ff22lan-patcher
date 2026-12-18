@@ -40,6 +40,7 @@ const logger = require('../logger');
 const { lookup } = require('../protocol/protos');
 const { getBus } = require('../bus/instance');
 const { EProtocol, ECustomRoom, ECustomRoomErr } = require('./protocol');
+const { loadoutSnapshot } = require('../handlers/_skillLoadout');
 
 const ROOMS_KEY = 'rooms';
 const MEMBERS_KEY = 'room:members';
@@ -92,18 +93,32 @@ async function withRoomLock(bus, roomId, fn) {
 // --- record <-> proto -------------------------------------------------------
 
 function memberFromAccount(account, groupId, seat, role = ROLE_MEMBER) {
-  const sel = account.selected_items || {};
+  const loadout = loadoutSnapshot(account || {});
   return {
     account_id: Number(account.uid || account.account_id || 0),
     nickname: account.nickname || 'Player',
-    head_pic: sel.head_pic || 0,
-    banner_id: sel.banner_id || 0,
+    region: account.region || '',
+    exp: account.exp || 0,
+    head_pic: loadout.head_pic || 0,
+    banner_id: loadout.banner_id || 0,
+    avatar_id: loadout.avatar_id || 0,
+    skin_color: loadout.skin_color || 0,
+    clothes: loadout.clothes,
+    slots: loadout.slots,
+    shows: loadout.shows,
+    profile: loadout.profile,
+    skills: loadout.skills,
+    selected_pet_id: loadout.selected_pet_id,
+    pet: loadout.pet,
+    pet_state: loadout.pet_state,
     role,
     group_id: groupId,
     seat,               // 0-based seat index within the team (SWITCHSEAT targets this)
     ready: false,
     rank: account.rank || 0,
-    cs_rank: account.cs_rank || 0
+    ranking_points: account.ranking_points || 0,
+    cs_rank: account.cs_rank || 0,
+    cs_ranking_points: account.cs_ranking_points || 0
   };
 }
 
@@ -206,7 +221,10 @@ async function create(account, req) {
     name: req.room_name || `${account.nickname || 'Player'}'s room`,
     owner: accountId,
     code: req.code || '', // only set a join code/password if the host actually provided one
-    map_id: req.map_id || 0,
+    // Training only exists on map 7; a create that arrives with a
+    // stale/default map must not store map 1 + mode 23 (the match
+    // server never flags that as Training).
+    map_id: Number(req.game_mode) === 23 ? 7 : (req.map_id || 0),
     game_mode: req.game_mode || 0,
     group_mode: req.group_mode || 0,
     max_member_num: Math.max(2, req.max_member_num || DEFAULT_MAX_MEMBERS),
@@ -374,6 +392,7 @@ async function change(account, req) {
     if (req.room_name) room.name = req.room_name;
     if (req.map_id != null) room.map_id = req.map_id;
     if (req.game_mode != null) room.game_mode = req.game_mode;
+    if (Number(room.game_mode) === 23) room.map_id = 7; // Training map repair (see create)
     if (req.max_member_num) room.max_member_num = Math.max(2, req.max_member_num);
     if (req.max_spectator_num != null) {
       room.max_spectator_num = Math.max(MIN_SPECTATORS, req.max_spectator_num);

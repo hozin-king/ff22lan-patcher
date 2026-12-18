@@ -41,6 +41,35 @@
  *     failure after the claim (repo+snapshot miss, token build, gw.push
  *     publish) stranded them searching forever. A failed handoff now
  *     requeues the player with a short backoff instead of dropping them.
+ *
+ * OVERLAY (Training entry repair): Training (map 7 / game_mode 23 /
+ * match_mode 5) is an instant-entry mode, but the queue treated it like
+ * CS: a solo player waited the full MM_TIMEOUT_MS (10s) because
+ * MIN_PLAYERS=2 — the searching UI is long gone by then, so Training
+ * "cannot be entered". Training now forms on the next tick once the
+ * whole party is queued (partySize stamped at enqueue; 1.5s grace if a
+ * member write is lost). Mode fields are also normalised at every
+ * choke point (enqueue / token / suss): a Training queue that arrives
+ * with a stale/default map_id 1 (empty map_ids, group record created
+ * for BR and changed to Training without maps) or a stale match_mode 1
+ * used to hand the match server map 1 + mode 23, which is neither
+ * Training (map7+mode23) nor social — setupMatch never flags it.
+ * Custom-room Training keeps match_mode 3 (IsCustomRoom).
+ *
+ * OVERLAY (BR/BR-Ranked reconnect repair): the prepare_token TTL was
+ * 600s, but the Go match server enforces exp (token.ErrExpired) and a
+ * BR match (waiting island 30s + plane + full battle) runs far past
+ * 10 minutes — a mid-match disconnect/reconnect after that was
+ * rejected at cmd 440 and the player could not rejoin ("reconnect
+ * tidak bisa main"). Token lifetime now has a 4h floor. Also, the
+ * suss server_addr was derived ONCE from entries[0] (the captain's
+ * socket host) for the whole match: in a host+guest party the guest
+ * got 127.0.0.1 and depended on the guest UDP relay for the initial
+ * join AND every reconnect, while a guest captain handed the host
+ * phone its LAN address. Each player now gets the address of the
+ * socket THEY reached us on (gateway stamps mmhost:<uid> at auth;
+ * queue mode.host is the fallback). Fleet allocation still picks one
+ * shared instance address for everybody.
  */
 
 const crypto = require('crypto');
@@ -56,7 +85,13 @@ const fleet = require('./fleet');
 const groups = require('./groups');
 const { getBus } = require('../bus/instance');
 const { getRepo } = require('../db/repo');
-const { selectedProfile } = require('../handlers/_shared');
+const {
+  accountFromLoadoutSnapshot,
+  loadoutSnapshot,
+  normalizeAccountLoadout,
+  profileSkillIds,
+  selectedPetInfo
+} = require('../handlers/_skillLoadout');
 
 const MIN_PLAYERS = Number(process.env.MM_MIN_PLAYERS || 2);    // form a match at N players...
 const TIMEOUT_MS = Number(process.env.MM_TIMEOUT_MS || 10000);  // ...or after this wait
@@ -85,6 +120,29 @@ const modeKey = (m) => {
   return `${m.match_mode}:${gm}:${m.map_id}:${m.difficulty || 0}:${grp}`;
 };
 
+const TRAINING_MAP = 7;
+const TRAINING_GAME_MODE = 23;
+const TRAINING_MATCH_MODE = 5; // tcp.MatchMode.TRAINING
+const ROOM_MATCH_MODE = 3;     // tcp.MatchMode.ROOM (custom room)
+
+// Canonicalise a mode triple. Training only exists as map 7 + game_mode
+// 23 (+ match_mode 5 outside custom rooms); any one of those markers
+// arriving with stale companions (default map 1, group-record
+// match_mode 1) is repaired to the catalogue triple instead of being
+// handed to the match server as a mode it does not recognise.
+function normalizeMode(mode) {
+  const m = { ...(mode || {}) };
+  const isTraining = Number(m.game_mode) === TRAINING_GAME_MODE
+    || Number(m.match_mode) === TRAINING_MATCH_MODE;
+  if (isTraining) {
+    m.map_id = TRAINING_MAP;
+    m.game_mode = TRAINING_GAME_MODE;
+    if (Number(m.match_mode) !== ROOM_MATCH_MODE) m.match_mode = TRAINING_MATCH_MODE;
+  }
+  return m;
+}
+const isTrainingMode = (mode) => Number(mode && mode.game_mode) === TRAINING_GAME_MODE;
+
 function staticAddr(preferredHost) {
   const preferred = preferredHost && !/^(0\.|::)/.test(String(preferredHost))
     ? String(preferredHost) : '';
@@ -105,9 +163,10 @@ function staticAddr(preferredHost) {
 // --- gateway-facing API: write the SHARED queue (no local tick) -------------
 
 function accountSnapshot(account) {
-  const sel = (account && account.selected_items) || {};
+  const loadout = loadoutSnapshot(account || {});
   return {
     uid: Number(account && (account.uid || account.account_id) || 0),
+    account_id: Number(account && (account.account_id || account.uid) || 0),
     nickname: (account && account.nickname) || 'Player',
     region: (account && account.region) || '',
     role: (account && account.role) || 0,
@@ -116,18 +175,23 @@ function accountSnapshot(account) {
     ranking_points: (account && account.ranking_points) || 0,
     cs_rank: (account && account.cs_rank) || 0,
     cs_ranking_points: (account && account.cs_ranking_points) || 0,
+    // Full selected profile + pet state: a repo miss during formMatch must
+    // not strand the player with an empty/stale skill loadout.
     selected_items: {
-      avatar_id: sel.avatar_id || 0, skin_color: sel.skin_color || 0,
-      head_pic: sel.head_pic || 0, banner_id: sel.banner_id || 0,
-      clothes: Array.isArray(sel.clothes) ? sel.clothes : [],
-      slots: Array.isArray(sel.slots) ? sel.slots : [],
-      shows: Array.isArray(sel.shows) ? sel.shows : [],
-      emotes: sel.emotes || null
-    }
+      avatar_id: loadout.avatar_id, skin_color: loadout.skin_color,
+      head_pic: loadout.head_pic, banner_id: loadout.banner_id,
+      clothes: loadout.clothes, slots: loadout.slots,
+      shows: loadout.shows, emotes: loadout.emotes
+    },
+    profile: loadout.profile,
+    skills: loadout.skills,
+    selected_pet_id: loadout.selected_pet_id,
+    pet: loadout.pet,
+    pet_state: loadout.pet_state
   };
 }
 
-async function enqueueOne(bus, account, mode, partyId) {
+async function enqueueOne(bus, account, mode, partyId, partySize = 1) {
   const accountId = Number(account.uid || account.account_id || 0);
   // Preserve joinedAt across START retries with the same mode (see header).
   let joinedAt = Date.now();
@@ -143,31 +207,35 @@ async function enqueueOne(bus, account, mode, partyId) {
     node: config.nodeId,
     mode,
     partyId: Number(partyId || 0),
+    partySize: Math.max(1, Number(partySize) || 1),
     joinedAt,
     snapshot: accountSnapshot(account)
   }));
   return joinedAt;
 }
 
-function enqueue(account, _gateway, mode, partyId = 0) {
+function enqueue(account, _gateway, rawMode, partyId = 0) {
   const accountId = account.uid || account.account_id;
   const bus = getBus();
   if (!bus || !accountId) return;
-  enqueueOne(bus, account, mode, partyId)
+  const mode = normalizeMode(rawMode);
+  enqueueOne(bus, account, mode, partyId, 1)
     .catch((e) => logger.warn(`[mm] enqueue uid=${accountId}: ${e.message}`));
   logger.info(`[mm] enqueue uid=${accountId} mode=${modeKey(mode)} host=${mode.host || '-'}${partyId ? ` party=${partyId}` : ''}`);
 }
 
-function enqueueParty(accounts, mode, partyId) {
+function enqueueParty(accounts, rawMode, partyId) {
   const bus = getBus();
   if (!bus || !Array.isArray(accounts) || !accounts.length) return;
+  const mode = normalizeMode(rawMode);
   const pid = Number(partyId || 0);
   const ids = [];
+  const partySize = accounts.filter((a) => Number(a && (a.uid || a.account_id) || 0)).length;
   for (const acc of accounts) {
     const accountId = Number(acc && (acc.uid || acc.account_id) || 0);
     if (!accountId) continue;
     ids.push(accountId);
-    enqueueOne(bus, acc, mode, pid)
+    enqueueOne(bus, acc, mode, pid, partySize)
       .catch((e) => logger.warn(`[mm] enqueueParty uid=${accountId}: ${e.message}`));
   }
   logger.info(`[mm] enqueueParty party=${pid} players=[${ids.join(',')}] mode=${modeKey(mode)} host=${mode.host || '-'}`);
@@ -194,17 +262,16 @@ async function queueSize() {
 // Build the prepare_token: an HS256 JWT carrying the player's identity and selected
 // cosmetics so the (separate-process) Go match-server can build cmd 101 PLAYER_JOIN
 // without sharing our account DB. Verified there with the same MATCH_JWT_SECRET.
-function buildPrepareToken(account, matchId, team = 0, mode = null) {
+function buildPrepareToken(account, matchId, team = 0, rawMode = null) {
+  const mode = rawMode ? normalizeMode(rawMode) : null;
   const acc = account || {};
+  // Every mode funnels through this token.  Normalise first so avatar,
+  // show.skills and show.slots can never disagree; starter pseudo-skills
+  // (avatar IDs) are excluded by profileSkillIds.
+  const prof = normalizeAccountLoadout(acc);
   const sel = acc.selected_items || {};
-  const prof = selectedProfile(acc);
-  const profileSkills = prof && Array.isArray(prof.equiped_skills)
-    ? prof.equiped_skills
-        .slice()
-        .sort((a, b) => Number((a && a.slot_id) || 0) - Number((b && b.slot_id) || 0))
-        .map((s) => Number((s && s.skill_id) || 0))
-        .filter((id) => id > 0)
-    : [];
+  const profileSkills = profileSkillIds(prof);
+  const pet = selectedPetInfo(acc);
   const claims = {
     aid: acc.uid || acc.account_id || 0,
     name: acc.nickname || 'Player',
@@ -240,10 +307,26 @@ function buildPrepareToken(account, matchId, team = 0, mode = null) {
       // Showcase items (selected_items.shows) — the client buckets these by CollectionSubType into
       // BaseProfileInfo.Shows; Shows[7] (weapon) is the DISPLAY weapon the post-match result screen +
       // the lobby/profile player-card render. Without it the result avatar falls back to a default gun.
-      shows: Array.isArray(sel.shows) ? sel.shows : []
-    }
+      shows: Array.isArray(sel.shows) ? sel.shows : [],
+      // Forward-compatible pet loadout.  The current Go match server does
+      // not read these fields (verified in its token struct), but keeping
+      // them in the signed claims preserves the selected pet/skill through
+      // every handoff instead of dropping it at the lobby boundary.
+      pet_id: pet ? pet.id : 0,
+      pet_skin_id: pet ? pet.skin_id : 0,
+      pet_skill_id: pet ? pet.selected_skill_id : 0
+    },
+    pet: pet ? {
+      id: pet.id, name: pet.name, level: pet.level, exp: pet.exp,
+      skin_id: pet.skin_id, skills: pet.skills,
+      selected_skill_id: pet.selected_skill_id
+    } : null
   };
-  const token = jwt.sign(claims, config.match.jwtSecret, { expiresInSec: config.match.jwtTtlSec });
+  // 4h floor: the token is re-presented on every reconnect (BattleStart
+  // conn#2 and any mid-match rejoin), and the match server rejects an
+  // expired exp. 600s killed BR reconnects in any match over ~10 min.
+  const ttlSec = Math.max(Number(config.match && config.match.jwtTtlSec) || 0, 4 * 3600);
+  const token = jwt.sign(claims, config.match.jwtSecret, { expiresInSec: ttlSec });
   logger.info(`[mm] build_prepare_token aid=${claims.aid} mid=${matchId}`);
   return token;
 }
@@ -319,7 +402,13 @@ async function tick() {
       entries.sort((a, b) => a.joinedAt - b.joinedAt); // oldest first (fairness)
       const enough = entries.length >= MIN_PLAYERS;
       const timedOut = entries.some((e) => now - e.joinedAt >= TIMEOUT_MS);
-      if (enough || timedOut) {
+      // Training is instant-entry: form as soon as the whole party is
+      // queued instead of waiting out MIN_PLAYERS/MM_TIMEOUT_MS. The
+      // grace covers a lost member write so a party can never wedge.
+      const trainingReady = isTrainingMode(entries[0].mode)
+        && (entries.length >= Math.max(1, ...entries.map((e) => Number(e.partySize) || 1))
+          || entries.some((e) => now - e.joinedAt >= 1500));
+      if (enough || timedOut || trainingReady) {
         const isBR = entries[0]?.mode && Number(entries[0].mode.game_mode) === 1;
         const size = isBR ? BR_MATCH_SIZE : MATCH_SIZE;
         await formMatch(entries.slice(0, size));
@@ -333,12 +422,15 @@ async function tick() {
 async function formMatch(entries) {
   const bus = getBus();
   const matchId = await bus.incr(SEQ_KEY);
-  const mode = entries[0].mode;
-  const serverAddr = fleet.pickServer() || staticAddr(mode && mode.host);
+  const mode = normalizeMode(entries[0].mode);
+  // Fleet: ONE shared instance address for the whole match. Static
+  // (embedded): per-player address below, from each player's own
+  // socket host — never the captain's for everybody (see header).
+  const fleetAddr = fleet.pickServer();
   const secret = '00112233445566778899aabbccddeeff'; // hex; client does HexStringToByte()
   const ids = entries.map((e) => e.accountId);
   await bus.hdel(QUEUE_KEY, ...ids); // claim: remove from the shared queue so no other tick re-forms
-  logger.info(`[mm] MATCH #${matchId} mode=${modeKey(mode)} players=[${ids.join(',')}] -> ${serverAddr}`);
+  logger.info(`[mm] MATCH #${matchId} mode=${modeKey(mode)} players=[${ids.join(',')}] -> ${fleetAddr || 'per-player static'}`);
 
   const Suss = lookup('MatchmakingSussNtf');
   const isBR = Number(mode.game_mode) === 1;
@@ -365,11 +457,16 @@ async function formMatch(entries) {
     }
     let account = await getRepo().getById(e.accountId).catch(() => null);
     if (!account && e.snapshot && e.snapshot.uid) {
-      account = e.snapshot;
+      account = accountFromLoadoutSnapshot(e.snapshot);
       logger.warn(`[mm] uid=${e.accountId} repo miss — handoff from queue snapshot`);
     }
     if (!account) throw new Error('account not found in repo or queue snapshot');
-    const groupMode = isBR ? (mode.group_mode != null ? Number(mode.group_mode) : 0) : 3;
+    // Non-BR: respect an explicit group_mode (duo Training/CS token
+    // carries 1, so the suss must too); only a missing/solo 0 is
+    // raised to squad 3, matching buildPrepareToken.
+    const groupMode = isBR
+      ? (mode.group_mode != null ? Number(mode.group_mode) : 0)
+      : (Number(mode.group_mode) ? Number(mode.group_mode) : 3);
     let team = 0;
     const pid = Number(e.partyId || 0);
     if (isBR) {
@@ -388,6 +485,15 @@ async function formMatch(entries) {
       if (team === 1) t1Count += 1; else t2Count += 1;
     }
     const prepareToken = buildPrepareToken(account, matchId, team, mode);
+    // Address this player can reach: their own gateway socket host
+    // (mmhost, stamped at auth) beats the queue stamp, which for a
+    // party is the captain's host copied to every member.
+    let ownHost = (e.mode && e.mode.host) || (mode && mode.host) || '';
+    try {
+      const stamped = await bus.hget('mmhost', String(e.accountId));
+      if (stamped) ownHost = stamped;
+    } catch (_) { /* queue stamp stands */ }
+    const serverAddr = fleetAddr || staticAddr(ownHost);
     const content = Suss ? Buffer.from(Suss.encode(Suss.fromObject({
       match_id: matchId,
       server_addr: serverAddr,
@@ -446,6 +552,10 @@ module.exports = {
   startService,
   stopService,
   buildPrepareToken,
+  accountSnapshot,
+  accountFromSnapshot: accountFromLoadoutSnapshot,
   staticAddr,
-  nextMatchId
+  nextMatchId,
+  normalizeMode,
+  isTrainingMode
 };

@@ -8,14 +8,17 @@
  * Overlay change (Evo Gun fix): evo weapon skins (907<variant>9<set><level>,
  * see _evo.js) are exempt from the (id % 100000) > 32000 unlock-all filter —
  * their sub-ids are 92401..94517, so the filter silently excluded every Evo
- * Gun from unlock-all backpacks. Everything else is byte-identical to the
- * server original.
+ * Gun from unlock-all backpacks. Skill overlay: selected_items is rebuilt
+ * from the selected profile including skill slots 0..3 (see
+ * _skillLoadout.js); previously slots stayed zero/stale after login or
+ * unlock-all, so character skills could not be used in any mode.
  */
 
 'use strict';
 
 const path = require('path');
-const { requireAccount, selectedProfile, buildSelectedItems } = require('./_shared');
+const { requireAccount, buildSelectedItems } = require('./_shared');
+const { normalizeAccountLoadout } = require('./_skillLoadout');
 const {
   ensureWallet,
   ensureBackpack,
@@ -23,7 +26,6 @@ const {
 } = require('./_economy');
 const { getShopExclusiveIds } = require('./_store_catalog');
 const { getRoyaleExclusiveIds } = require('../luck_royale');
-const { ensureProfileContainers } = require('../db/avatars');
 const RAW_ITEMS = require(path.join(__dirname, '..', '..', 'config', 'items.json')).items;
 
 // Exclude post-OB30 items (>32000 sub-ID) and non-wearable crate/bundle/voucher/blueprint series
@@ -67,19 +69,12 @@ function handleGetBackpack(reqObj, ctx) {
     const account = requireAccount(ctx);
     if (!account) return {};
 
-    let dirty = false;
-    ensureProfileContainers(account);
-    const prof = selectedProfile(account);
-    if (prof) {
-        account.selected_items = account.selected_items || {};
-        account.selected_items.avatar_id = prof.avatar_id;
-        account.selected_items.skin_color = prof.skin_color;
-        account.selected_items.clothes = Array.isArray(prof.clothes) ? prof.clothes : [];
-        dirty = true;
-    }
-
+    // Skill repair: the stock overlay copied avatar/skin/clothes but not
+    // equiped_skills, leaving selected_items.slots at zero or belonging to
+    // the previous character.  Normalise the whole loadout atomically.
+    normalizeAccountLoadout(account);
     const wallet = ensureWallet(account);
-    if (dirty && typeof ctx.savePlayer === 'function') ctx.savePlayer();
+    if (typeof ctx.savePlayer === 'function') ctx.savePlayer();
 
     const epBadgeId = Number(account.ep_badge_id || 1001000021);
     const epBadgeCount = Math.max(0, Number(account.ep_badge_count || 0));

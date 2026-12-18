@@ -15,14 +15,16 @@ async function handler(reqObj, ctx) {
   const mapIds = (Array.isArray(reqObj.map_ids) && reqObj.map_ids.length)
     ? reqObj.map_ids.map(Number)
     : (group && Array.isArray(group.map_ids) && group.map_ids.length ? group.map_ids : [1]);
-  const mode = {
+  // Normalise: a group record created for BR and changed to Training
+  // can carry stale map_ids [1] / match_mode 1 (see matchmaker).
+  const mode = matchmaker.normalizeMode({
     map_id: mapIds[0] || 1,
     game_mode: reqObj.game_mode || (group && group.game_mode) || 1,
     match_mode: reqObj.match_mode || (group && group.match_mode) || 1,
     difficulty: reqObj.difficulty || (group && group.difficulty) || 0,
     group_mode: reqObj.group_mode != null ? Number(reqObj.group_mode) : (group ? group.group_mode : 0),
     host: ctx.localAddress || ''
-  };
+  });
 
   const memberIds = new Set();
   if (group && Array.isArray(group.members)) {
@@ -47,11 +49,16 @@ async function handler(reqObj, ctx) {
       if (!acc && group && Array.isArray(group.members)) {
         const m = group.members.find((x) => Number(x.account_id) === uid);
         if (m) {
-          acc = {
-            uid, account_id: uid, nickname: m.nickname || 'Player',
-            region: m.region || ctx.account.region, rank: m.rank || 0,
-            selected_items: { head_pic: m.head_pic || 0, banner_id: m.banner_id || 0 }
-          };
+          acc = matchmaker.accountFromSnapshot({
+            ...m, uid, account_id: uid,
+            region: m.region || ctx.account.region,
+            selected_items: {
+              avatar_id: m.avatar_id || 0, skin_color: m.skin_color || 0,
+              clothes: m.clothes || [], slots: m.slots || [],
+              shows: m.shows || [], head_pic: m.head_pic || 0,
+              banner_id: m.banner_id || 0
+            }
+          });
         }
       }
       if (acc) accounts.push(acc);
@@ -71,11 +78,11 @@ async function handler(reqObj, ctx) {
   }
 
   const ntf = {
-    map_ids: mapIds,
+    map_ids: matchmaker.isTrainingMode(mode) ? [mode.map_id] : mapIds,
     game_mode: mode.game_mode,
     difficulty: mode.difficulty,
     match_mode: mode.match_mode,
-    avg_wait_time_sec: 15
+    avg_wait_time_sec: matchmaker.isTrainingMode(mode) ? 1 : 15
   };
 
   // Push START_NTF to non-caller teammates too (the caller receives the direct reply).

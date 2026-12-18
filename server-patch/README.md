@@ -53,7 +53,7 @@ overlay aman dipasang permanen dan fitur cukup dinyalakan lewat env.
 | `GetRoomList` (HTTP) + TCP `ROOM/ROOMLIST` | 16 custom room dummy per tab — Casual (BR/CS/TDM/Training/Lone Wolf, `room_type=1`), League (`2`), Pet Mania (`7`, map8/mode37), Pet Rumble (`9`, map12/mode44) — menyatu dengan room asli; filter `room_type`/`room_tab_type`/`game_modes` dihormati (dulu `room_type=0` = tidak masuk tab mana pun, tab Casual kosong) |
 | TCP `ROOM/JOIN`, `ROOM/SPECTATE`, `GROUP/JOINROOM`, `GROUP/SPECTATEROOM`, `ROOM/ROOMINFO`, `ROOM/INVITE` | Bergabung/Spectate dari semua jalur (dulu SPECTATE/JOINROOM/SPECTATEROOM tidak ada handler = tombol mati): masuk room dummy = termaterialisasi berisi dummy + penonton dummy, kepemilikan pindah ke pemain asli pertama, spectator room INGAME langsung di-handoff ke match berjalan, pindah room meninggalkan room lama, masuk ulang idempoten; undang dummy ke room-mu = dummy ikut duduk; undang pemain asli = push `RoomInviteNtf` |
 | TCP `ROOM/CREATE`, `ROOM/START`, `ROOM/CREATE_RULE` | buat room saat masih di room lain tidak lagi gagal; room baru selalu punya tab (`room_type` default Casual) + kursi spectator (default rule 2); START oleh pemain asli di room owner dummy bisa (ambil alih kepemilikan), handoff suss ke member + spectator asli; rule buat room: CS/Lone Wolf/BR/TDM/Training × Casual/League (`FF22_ROOM_MODES=0` mematikan BR/TDM/Training) |
-| Matchmaking semua mode (`MATCHMAKING/START`, `GROUPSTART`, `GROUP/START`) | retry START tidak menggeser `joinedAt` (timeout solo tidak tertunda selamanya); alamat match di suss = alamat yang sudah dijangkau klien (`ctx.localAddress` pada build embedded), bukan tebakan env/probe UDP; presence kedaluwarsa / akun tak ada di repo tidak lagi menggugurkan handoff; kegagalan token/push sesudah claim mengantrekan ulang pemain (backoff ±1 dtk), bukan menghilangkannya; rekan dummy tidak diantrekan (bot mengisi kursinya) |
+| Matchmaking semua mode (`MATCHMAKING/START`, `GROUPSTART`, `GROUP/START`) | retry START tidak menggeser `joinedAt` (timeout solo tidak tertunda selamanya); alamat match di suss = alamat yang sudah dijangkau klien (`ctx.localAddress` pada build embedded), bukan tebakan env/probe UDP; presence kedaluwarsa / akun tak ada di repo tidak lagi menggugurkan handoff; kegagalan token/push sesudah claim mengantrekan ulang pemain (backoff ±1 dtk), bukan menghilangkannya; rekan dummy tidak diantrekan (bot mengisi kursinya); **Training (map 7/mode 23/match_mode 5) masuk instan** — match terbentuk pada tick berikutnya sesudah seluruh party terantre (tidak menunggu `MM_MIN_PLAYERS=2`/`MM_TIMEOUT_MS=10 dtk`, `avg_wait_time_sec=1`), dan triple mode dinormalisasi di semua jalur (solo `map_ids` kosong / record grup basi BR→Training yang masih `map_ids=[1]`/`match_mode=1` diperbaiki jadi 7/23/5 di antrean, `START_NTF`, suss, dan token; custom room Training tetap `match_mode=3`; `group_mode` eksplisit mis. duo 1 dihormati suss+token) |
 | Chat global tab Rekrut + tombol Rekrut | kapten dummy posting rekrut berkala (pesan dunia ber-`group_id` kapten, bisa di-join) termasuk backlog saat chat dibuka; posting rekrut pemain asli diteruskan utuh (`group_id`/`extra_info`/`msg_type` tidak lagi dibuang) dan dummy menjawab dengan bergabung ke grup perekrut dalam keadaan ready |
 | TCP `GROUP/INVITE`, `GROUP/ACCEPT`, `GROUP/JOIN` | undang dummy = dummy menerima masuk grupmu **dalam keadaan ready**; terima undangan/join dummy = grup dummy (captain+rekan) termaterialisasi dan kamu masuk |
 | TCP `GROUP/READY`, `GROUP/START`, `MATCHMAKING/GROUPSTART` | dummy selalu ready (termasuk menyembuhkan record lama yang belum ready); di grup kapten dummy, semua pemain asli ready = matchmaking mulai otomatis, un-ready = batal antre |
@@ -512,3 +512,64 @@ respons. Belum diuji di perangkat: apakah klien 1.70 menerima
 `weapon_set` = nomor set (24–45) sebagai set terbuka, apakah UI
 upgrader memakai biaya dari desc server atau token lokal klien, dan
 tampilan koleksi Evo sesudah unlock-all (semua level tampil).
+
+## Skill karakter aktif/pasif + pet (18 Des 2026)
+
+Akar masalah: loadout skill tidak konsisten antara profil, lobby, dan
+token match. `GetBackpack` menyalin avatar/skin/clothes dari profil
+terpilih tetapi tidak menyalin `equiped_skills`, sehingga
+`selected_items.slots` tetap nol atau milik karakter sebelumnya sesudah
+login/unlock-all. `EquipSkill` bawaan juga menerima skill `0`, pasif,
+tidak dimiliki, atau duplikat di slot mana pun; slot 0 bisa kehilangan
+skill aktif karakter. Token match lalu membawa daftar skill tidak kosong
+yang tidak memuat skill aktif, dan matchserver Go menolak cmd 244
+(`handleUseActiveSkill`) diam-diam lewat gate kepemilikan skill. Routing
+matchserver sendiri terbukti utuh dari disassembly `final.so`: cmd 244
+ke `handleUseActiveSkill`, cmd 245 ke `handleStopActiveSkill`, broadcast
+state cmd 246; 107 `BytePatch` yang ada tidak ada yang jatuh di fungsi
+skill, jadi tidak ada patch biner baru.
+
+Perbaikan overlay: helper bersama `src/handlers/_skillLoadout.js`
+menormalkan profil/slot/pet di semua titik masuk. Slot 0 selalu skill
+katalog karakter terpilih, slot pasif 1–3 hanya skill katalog yang
+dimiliki dan tidak duplikat, pasangan awakened tetap sinkron,
+`selected_items.slots[0..3]` dibangun ulang dari profil terpilih
+(indeks koleksi >=4 dipertahankan), dan skill starter Eva/Adam (ID
+avatar) tidak lagi dikirim sebagai skill match. Handler baru/diperbaiki:
+`EquipSkill`, `UnlockSkillSlot`, `GetSkills` (semua skill dimiliki,
+bukan hanya yang terpasang), `GetProfiles`, `SelectProfile`,
+`UnlockProfile`, `LoginGetProfile`, `ChooseSlots`, `GetBackpack`,
+`GetPlayerPersonalShow`, serta unlock-all di `src/events/index.js`.
+Token `buildPrepareToken` untuk BR/BR-Ranked/CS/CS-Ranked/Training/
+TDM/Lone Wolf/custom room sekarang selalu membawa `show.skills` dan
+`show.slots` yang sama. Snapshot antrean matchmaker dan record member
+group/room menyimpan profil terpilih + pet, sehingga fallback repo-miss
+tidak lagi membuang loadout.
+
+Pet: state persisten disatukan di `pet_state` dan dicerminkan ke
+`selected_pet_id` + `account.pet`. `GetPetList`, `SelectPet`,
+`RenamePet`, `SelectPetSkill`, dan `SelectPetSkin` sekarang menyimpan
+pilihan pet/nama/skill/skin; `LoginGetProfile.pet_info` dan
+`GroupMemberInfo.pet_info` membaca pet terpilih yang sama. ID skill pet
+tidak dikarang: server hanya menyimpan ID yang dipilih klien. Token
+match ikut membawa `pet_id`/`pet_skin_id`/`pet_skill_id` dan record pet,
+tetapi matchserver Go saat ini belum membaca field pet tersebut, jadi
+efek skill pet di dalam match belum terbukti dan tidak diklaim bekerja.
+
+Bukti uji (rakitan server asli + overlay, DB SQLite sementara):
+
+```text
+$ node tests/skill-loadout.test.js
+skill-loadout.test.js: ALL PASS
+  alok=[2206,106,206,1406] modes=BR,BR-Ranked,CS,CS-Ranked,Training,TDM,LoneWolf,Room snapshotFallback=1 paidSlots=1 awakenedSync=1 pet=1300000001/12345
+$ node tests/match-handoff.test.js   # ALL PASS
+$ node tests/mode.test.js            # ALL PASS
+$ node tests/training-entry.test.js  # ALL PASS
+$ node tests/evo-gun.test.js         # ALL PASS
+$ node tests/dummy-lobby.test.js     # ALL PASS
+$ node tests/room-recruit.test.js    # ALL PASS
+```
+
+Belum diuji di perangkat: tombol/efek skill aktif dan pasif di klien
+1.70 untuk tiap mode, serta apakah klien mengirim ID skill pet yang
+diharapkan `SelectPetSkill`. APK tidak di-build untuk perbaikan ini.

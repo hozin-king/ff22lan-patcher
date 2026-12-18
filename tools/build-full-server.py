@@ -31,7 +31,7 @@ for rel in sorted(files):
     data = open(files[rel],'rb').read()
     manifest.append(f"{rel}|{len(data)}|{hashlib.sha256(data).hexdigest()}")
     entries.append((rel, data))
-man = ("# ff22server-full v1 count=%d\n" % len(entries) + "\n".join(manifest) + "\n").encode()
+man = ("# ff22server-full v2 count=%d\n" % len(entries) + "\n".join(manifest) + "\n").encode()
 with zipfile.ZipFile(OUT,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
     zi = zipfile.ZipInfo('.ff22server-full-manifest.txt', (2026,12,18,0,0,0))
     zi.compress_type = zipfile.ZIP_DEFLATED

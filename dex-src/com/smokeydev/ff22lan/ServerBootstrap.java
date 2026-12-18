@@ -90,7 +90,7 @@ public final class ServerBootstrap {
 
     private static void writeEnv(Context context, File file, String str) throws Exception {
         File file2 = new File(file, ".env");
-        String strM0m = ServerBootstrap$$ExternalSyntheticBackport0.m0m("\n", new CharSequence[]{"FF22_LAN=1", "FF22_DUMMY=1", "FF22_AUTO_REDEEM=1", "FF22_TRAINING_BOT=1", "DB_FILE=" + new File(context.getFilesDir(), "ff22server/data/lan.db").getAbsolutePath(), "FF22_DATA_DIR=" + new File(context.getFilesDir(), "ff22server/data").getAbsolutePath(), "GAME_VERSION=1.70.0", "HOST=0.0.0.0", "LIVE_PORT=3000", "LOGIN_PORT=3001", "MAIN_PORT=3002", "TCP_PORT=10300", "GAME_SERVER_PORT=10100", "CHAT_PORT=10200", "CONNECT_PORT=5000", "SERVER_PUBLIC_HOST=127.0.0.1", "REALTIME_HOST=127.0.0.1", "MATCH_PUBLIC_HOST=127.0.0.1", "MATCH_JWT_SECRET=" + str, "FF22_RESULT_DIR=" + resultDir(context).getAbsolutePath(), "DEFAULT_REGION=US", "LOG_FILE=" + new File(context.getExternalFilesDir(null), "ff22.log").getAbsolutePath(), ""});
+        String strM0m = ServerBootstrap$$ExternalSyntheticBackport0.m0m("\n", new CharSequence[]{"FF22_LAN=1", "FF22_DUMMY=1", "FF22_AUTO_REDEEM=1", "FF22_TRAINING_BOT=1", "DB_FILE=" + new File(context.getFilesDir(), "ff22server/data/lan.db").getAbsolutePath(), "FF22_DATA_DIR=" + new File(context.getFilesDir(), "ff22server/data").getAbsolutePath(), "GAME_VERSION=1.70.0", "HOST=0.0.0.0", "LIVE_PORT=3000", "LOGIN_PORT=3001", "MAIN_PORT=3002", "TCP_PORT=10300", "GAME_SERVER_PORT=10100", "CHAT_PORT=10200", "CONNECT_PORT=5000", "SERVER_PUBLIC_HOST=127.0.0.1", "REALTIME_HOST=127.0.0.1", "MATCH_PUBLIC_HOST=127.0.0.1", "MATCH_JWT_SECRET=" + str, "MATCH_JWT_TTL_SEC=14400", "FF22_RESULT_DIR=" + resultDir(context).getAbsolutePath(), "DEFAULT_REGION=US", "LOG_FILE=" + new File(context.getExternalFilesDir(null), "ff22.log").getAbsolutePath(), ""});
         FileOutputStream fileOutputStream = new FileOutputStream(file2);
         try {
             fileOutputStream.write(strM0m.getBytes("UTF-8"));
@@ -167,6 +167,22 @@ public final class ServerBootstrap {
         }
     }
 
+    /** Baca berkas /proc (length() = 0) sampai habis, maks 256 KiB. */
+    private static String readProcFile(File file) throws IOException {
+        FileInputStream in = new FileInputStream(file);
+        try {
+            byte[] buf = new byte[8192];
+            StringBuilder sb = new StringBuilder();
+            int n;
+            while ((n = in.read(buf)) > 0 && sb.length() < 262144) {
+                sb.append(new String(buf, 0, n, "UTF-8"));
+            }
+            return sb.toString();
+        } finally {
+            in.close();
+        }
+    }
+
     private static void writeTextFile(File file, String text)
             throws IOException {
         File parent = file.getParentFile();
@@ -195,7 +211,13 @@ public final class ServerBootstrap {
 
     private static boolean isMatchServerPid(int pid) {
         try {
-            String cmdline = readTextFile(new File("/proc/" + pid + "/cmdline"));
+            // /proc/<pid>/cmdline length() == 0: readTextFile (berbasis
+            // length) selalu mengembalikan "" sehingga cek ini SELALU
+            // false — instance lama tidak pernah dibunuh, instance baru
+            // gagal bind UDP 10100 dan supervisor restart-loop sementara
+            // instance lama (secret/binary basi) tetap melayani join/
+            // reconnect dengan token yang ditolaknya.
+            String cmdline = readProcFile(new File("/proc/" + pid + "/cmdline"));
             return cmdline.contains("libmatchserver.so");
         } catch (Throwable th) {
             return false;
@@ -243,6 +265,7 @@ public final class ServerBootstrap {
         int pid = readPidFile(context);
         if (pid <= 0) {
             Log.i(TAG, "tidak ada pidfile matchserver lama");
+            killPortHolder(context);
             return;
         }
         if (pid == android.os.Process.myPid()) {
@@ -251,11 +274,13 @@ public final class ServerBootstrap {
         }
         if (!new File("/proc/" + pid).exists()) {
             Log.i(TAG, "pidfile matchserver basi pid=" + pid + " (sudah mati)");
+            killPortHolder(context);
             return;
         }
         if (!isMatchServerPid(pid)) {
             Log.w(TAG, "pidfile pid=" + pid + " bukan libmatchserver "
                     + "(pid dipakai ulang?), tidak dibunuh");
+            killPortHolder(context);
             return;
         }
         Log.i(TAG, "menghentikan matchserver lama pid=" + pid);
@@ -294,6 +319,54 @@ public final class ServerBootstrap {
         if (stop.exists() && !stop.delete()) {
             Log.w(TAG, "gagal menghapus MATCH_STOP_FILE lama");
         }
+        killPortHolder(context);
+    }
+
+    /**
+     * Instance lama tanpa pidfile yang sah (pidfile hilang/basi/sudah
+     * ditimpa attempt yang gagal bind) tetap memegang UDP MATCH_PORT:
+     * identifikasi pemiliknya lewat /proc dan bunuh hanya bila benar
+     * libmatchserver dan bukan proses sendiri. Tanpa ini instance baru
+     * gagal bind selamanya dan yang melayani join/reconnect adalah
+     * instance lama dengan secret/binary basi.
+     */
+    private static void killPortHolder(Context context) {
+        int holder = udpHolderPid();
+        if (holder <= 0 || holder == android.os.Process.myPid()) {
+            return;
+        }
+        if (!isMatchServerPid(holder)) {
+            Log.w(TAG, "UDP " + MATCH_PORT + " dipegang pid=" + holder
+                    + " bukan libmatchserver, tidak dibunuh");
+            return;
+        }
+        Log.i(TAG, "menghentikan pemegang UDP " + MATCH_PORT
+                + " pid=" + holder + " (instance lama tanpa pidfile sah)");
+        try {
+            writeTextFile(matchStopFile(context), holder + "\n");
+        } catch (Throwable th) {
+            Log.w(TAG, "gagal menulis MATCH_STOP_FILE: " + th.getMessage());
+        }
+        if (!waitPidGone(holder, 2000)) {
+            signalPid(holder, "-TERM");
+            if (!waitPidGone(holder, 2000)) {
+                signalPid(holder, "-KILL");
+                waitPidGone(holder, 2000);
+            }
+        }
+        try {
+            Thread.sleep(700);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        File stop = matchStopFile(context);
+        if (stop.exists() && !stop.delete()) {
+            Log.w(TAG, "gagal menghapus MATCH_STOP_FILE lama");
+        }
+        if (udpHolderPid() == holder) {
+            Log.e(TAG, "pemegang UDP " + MATCH_PORT + " pid=" + holder
+                    + " TIDAK bisa dihentikan; bind mungkin gagal");
+        }
     }
 
     private static boolean stopRequestedFor(Context context, int pid) {
@@ -306,8 +379,75 @@ public final class ServerBootstrap {
         }
     }
 
+    /**
+     * Inode socket UDP yang terikat MATCH_PORT dari /proc/net/udp{,6},
+     * atau null bila port bebas / /proc tidak terbaca. Membaca /proc
+     * menggantikan bind-probe lama: bind-probe supervisor sendiri bisa
+     * memenangkan race melawan bind matchserver yang baru start
+     * (matchserver gagal bind sekali lalu mati), dan "port terikat"
+     * tidak membuktikan pid BARU yang mengikatnya.
+     */
+    private static String udpPortInode() {
+        String hexPort = String.format("%04X", MATCH_PORT);
+        for (String name : new String[]{"/proc/net/udp", "/proc/net/udp6"}) {
+            try {
+                String[] lines = readProcFile(new File(name)).split("\n");
+                for (String line : lines) {
+                    String[] f = line.trim().split("\\s+");
+                    // f[1]=local_address IP:PORT(hex) f[3]=state f[9]=inode
+                    if (f.length > 9 && f[1].endsWith(":" + hexPort)
+                            && !"0".equals(f[9])) {
+                        return f[9];
+                    }
+                }
+            } catch (Throwable th) {
+                // coba berkas berikutnya / fallback bind-probe
+            }
+        }
+        return null;
+    }
+
+    /** Pid pemilik socket UDP MATCH_PORT (scan /proc/<pid>/fd), -1 bila tak ketemu. */
+    private static int udpHolderPid() {
+        String inode = udpPortInode();
+        if (inode == null) {
+            return -1;
+        }
+        String target = "socket:[" + inode + "]";
+        File[] procs = new File("/proc").listFiles();
+        if (procs == null) {
+            return -1;
+        }
+        for (File proc : procs) {
+            String name = proc.getName();
+            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) {
+                continue;
+            }
+            File[] fds = new File(proc, "fd").listFiles();
+            if (fds == null) {
+                continue;
+            }
+            for (File fd : fds) {
+                try {
+                    String link = android.system.Os.readlink(fd.getAbsolutePath());
+                    if (target.equals(link)) {
+                        return Integer.parseInt(name);
+                    }
+                } catch (Throwable th) {
+                    // fd hilang di tengah scan / bukan milik kita
+                }
+            }
+        }
+        return -1;
+    }
+
     /** true bila UDP MATCH_PORT sudah terikat proses lain. */
     private static boolean matchPortBound() {
+        if (udpPortInode() != null) {
+            return true;
+        }
+        // /proc tidak memberi jawaban (port bebas ATAU tak terbaca):
+        // bind-probe sebagai fallback terakhir.
         DatagramSocket socket = null;
         try {
             socket = new DatagramSocket(null);
@@ -344,9 +484,26 @@ public final class ServerBootstrap {
                         + "exit=" + code);
                 return false;
             }
-            if (matchPortBound()) {
+            int holder = udpHolderPid();
+            if (holder == pid) {
                 Log.i(TAG, "matchserver bind terverifikasi UDP "
                         + MATCH_PORT + " pid=" + pid);
+                return true;
+            }
+            if (holder > 0) {
+                // Port dipegang instance LAIN: pid baru tidak akan
+                // pernah bind. Dulu ini terhitung "terverifikasi"
+                // (port terikat = sukses) padahal yang melayani adalah
+                // instance lama dengan secret/binary basi.
+                Log.e(TAG, "UDP " + MATCH_PORT + " dipegang pid=" + holder
+                        + ", bukan matchserver baru pid=" + pid);
+                return false;
+            }
+            if (holder < 0 && matchPortBound()) {
+                // Pemilik tak teridentifikasi (scan /proc gagal) tetapi
+                // port terikat dan proses kita hidup: terima seperti dulu.
+                Log.i(TAG, "matchserver bind terverifikasi UDP "
+                        + MATCH_PORT + " pid=" + pid + " (holder tak teridentifikasi)");
                 return true;
             }
             try {

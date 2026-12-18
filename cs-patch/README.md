@@ -67,9 +67,18 @@ idempoten (output sama dengan input).
   faction lawan. Asli hanya mencari session + bot fallback, sehingga
   pemain solo yang mati menerima target penonton 0 dan tidak bisa
   jadi penonton.
+- Spawn di dalam kotak merah: `spawnA`/`spawnB` adalah titik fence
+  klien (`contra_squad_fences_positions.txt`), bukan titik berdiri.
+  Manusia digeser 1,1 m ke belakang fence (`spawn_for_back`, semua
+  jalur `spawnFor`), bot 0,8 m (ordinal 1/2) / 1,1 m (ordinal 0/3)
+  ke belakang fence: lepas dari collider pagar (tidak terdorong ke
+  atas) tetapi tetap di dalam area spawn. Geser lama 3,0/2,6 m
+  menaruh pemain/bot di luar kotak merah. Y manusia = Y fence
+  persis; Y bot = interpolasi arena terclamp ke Y fence sendiri,
+  jadi tetap di lantai spawn.
 - Bot ditempatkan di titik spawn arena tim masing-masing (arena CS aktif
-  di `Match+0x130`) dengan formasi lebih kecil (lateral
-  `ordinal*0.9-1.35`, maju 0.4), Y dari interpolasi arena, menghadap
+  di `Match+0x130`) dengan formasi di atas (lateral
+  `ordinal*0.9-1.35`), menghadap
   spawn lawan, diberi senjata primary dataID 2 + close dataID 3,
   vest 301, helmet 201, gloo 3. Field path/nav direset
   (`navPath` len, `navIdx`, `nextPathAt`, `pathStep`, flank/reset,
@@ -128,8 +137,10 @@ idempoten (output sama dengan input).
   join/equip/PRI/`NotifyRevive` bot BR dan movement replication-nya.
 - Senjata dataID 2/3 dan skin 0 belum terbukti pilihan yang benar untuk
   CS.
-- Offset formasi yang lebih kecil tetap bisa menaruh bot di dalam
-  collider/dinding arena tertentu; goal t=0.58 bisa tidak terjangkau
+- Dimensi persis kotak merah klien tidak ada di server; offset
+  0,8-1,1 m di belakang fence dipilih agar lepas collider pagar
+  sekaligus jauh di dalam kotak, tetapi penerimaan di perangkat
+  untuk semua arena belum terbukti. Goal t=0.58 bisa tidak terjangkau
   dan Y interpolasi spawnA–spawnB bisa salah di area bertingkat/
   bercabang (bukan permukaan arena sebenarnya).
 - AI BR membawa perilaku loot/medkit/gloo/skill/rescue yang belum
@@ -181,3 +192,52 @@ idempoten (output sama dengan input).
 
 v2.6.0: spawn_for_back frame 0x70 (morestack aman); hash cave
 training di patch_cs_bots.py diregenerasi mengikuti patch training baru.
+
+Spawn dalam kotak merah: `python3 test_spawn_inside.py` membaca
+tabel 12 arena dari `.so`, mencocokkan 24 titik spawnA/spawnB dengan
+`contra_squad_fences_positions.txt`, membaca konstanta offset dari
+cave hasil `build_cave()` kedua varian, lalu mensimulasikan manusia
++ bot ordinal 0-3 di kedua tim semua arena: belakang fence
+0,8-1,1 m, lateral maks 1,35 m, jarak terjauh dari titik fence
+1,741 m, Y sama dengan Y fence. Patch kedua varian (orig dan
+training) + idempotensi terverifikasi di `/tmp` (39 situs, cave
+7480/7400 byte); hash `.so` di atas dan berkas `.so` di direktori
+ini masih hasil lama, belum diregenerasi dari binary asli bersih.
+
+Regenerasi 18 Des 2026 (wilayah bot training v3): TRAIN_LABEL
+nav_zone_goal, 4 kata TRAIN_SITES, dan TRAIN_CAVE_SHA256 diperbarui
+mengikuti cave training baru (3000 byte); rantai training->CS lolos
+dan idempotent, `libmatchserver-training-cs.so` diregenerasi
+(SHA-256 6c0b4711ae7d779f7b0a1ada6327d7a59623673201dd5302659da290bdbbd19c).
+
+Audit crash/diam CS (18 Des 2026): stub morestack Go men-spill
+argumen register ke [sp+8, sp+8+argsize) pemanggil (terbukti
+disassembly sendVarAll/spawnFor/brTraceWalk/brFindPath), jadi
+lokal hidup + x29/x30 simpanan cave wajib di atas 8+argsize
+callee Go langsung. Satu-satunya pelanggaran CS: broadcast_pri
+frame 0x40 (x29 di sp+0x30 tertimpa spill sendVarAll sampai
+sp+0x38 saat stack tumbuh) -> frame 0x50, m di sp+0x38.
+Frame lain aman (trace_walk m sp+0x48 = ujung spill 0x48 persis,
+spawn_for_back x29/x30 sp+0x60 di atas spill 0x58, jump behavior
+lokal mulai sp+0x50 di atas spill locomotion 0x48); cave CS tidak
+memakai x18 (register reserved, nol pemakaian di seluruh .text)
+dan x16/x17 di situs gerbang hanya scratch stack-check.
+Antar-ronde post_banner kini juga menolkan timer/state tempur
+basi yang tidak direset place_bot (landedAt/vehicle, vehGoal/
+vehNextAt/vehReverseEnd, nextStrafeAt, stuckSince, lastSeenAt,
+reactAt, lastHitAt, reloadTill..reviveFinish termasuk
+heal/pause/skill/gloo/patrol/loot/reviveTarget) agar bot tidak
+diam di awal ronde baru. Cave 7648 byte (CS saja) / 7560 byte
+(training+CS); rantai asli->CS dan asli->training->CS lolos,
+idempotent, disassembly broadcast_pri + loop nol terverifikasi.
+Integrasi final v2.8.0 (18 Des 2026): rantai asli->training->CS->
+behavior->ranked pintar (2 situs difficulty direvert demi UI)->plane
+dijalankan ulang dari binary asli; berkas .so di direktori ini
+diregenerasi (`libmatchserver-cs.so` SHA-256
+47b777fc4dd90e6f4358f00a79fcbad2af90679ab163c3a7e4b3744f00ecb9c6,
+`libmatchserver-training-cs.so` SHA-256
+e716a6cb83991efc4b381de9cef2a538192389aff467927cc270d28a372f2351),
+final gabungan `integration-work/final.so` SHA-256
+30262ef2d5979a68817951d9523d7d5151f4ba7226f98eec2ec77ffb8a814045,
+dan `MatchServerPatches.java` (107 entri) terverifikasi apply
+byte-identik + idempotent. Belum uji perangkat.

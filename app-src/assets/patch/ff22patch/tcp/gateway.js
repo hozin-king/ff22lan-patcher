@@ -49,13 +49,25 @@ const chatSessions = new Map();
 const PRESENCE_TTL_SEC = 45;
 const PRESENCE_REFRESH_MS = 20000;
 
-function markOnline(uid) {
+function markOnline(uid, localAddress) {
   const bus = getBus();
-  if (bus) bus.setPresence(uid, PRESENCE_TTL_SEC).catch((e) => logger.warn(`[tcp] presence set uid=${uid}: ${e.message}`));
+  if (!bus) return;
+  bus.setPresence(uid, PRESENCE_TTL_SEC).catch((e) => logger.warn(`[tcp] presence set uid=${uid}: ${e.message}`));
+  // Stamp the host this client reached us on (127.0.0.1 for the host
+  // phone, the host's LAN IP for a guest). The matchmaker hands each
+  // player a suss server_addr on THEIR host; a party queue entry only
+  // carries the captain's host, which sent guests to 127.0.0.1 (guest
+  // UDP relay) for join + reconnect. Best-effort like presence.
+  if (localAddress) {
+    bus.hset('mmhost', String(uid), String(localAddress))
+      .catch((e) => logger.warn(`[tcp] mmhost set uid=${uid}: ${e.message}`));
+  }
 }
 function markOffline(uid) {
   const bus = getBus();
-  if (bus) bus.clearPresence(uid).catch((e) => logger.warn(`[tcp] presence clear uid=${uid}: ${e.message}`));
+  if (!bus) return;
+  bus.clearPresence(uid).catch((e) => logger.warn(`[tcp] presence clear uid=${uid}: ${e.message}`));
+  bus.hdel('mmhost', String(uid)).catch((e) => logger.warn(`[tcp] mmhost clear uid=${uid}: ${e.message}`));
 }
 
 // True if `account` is banned per the game store's flag or the auth store
@@ -240,7 +252,8 @@ async function handleFrame(socket, f, entry, peer, kind = 'notify') {
       chatSessions.set(socket, newEntry);
     } else {
       register(newEntry);
-      markOnline(account.uid); // publish cross-layer presence
+      // publish cross-layer presence + this socket's local host (mmhost)
+      markOnline(account.uid, String(socket.localAddress || '').replace(/^::ffff:/, ''));
     }
     socket.write(INIT_ACK); // server init ack
     logger.info(`[tcp] authenticated${kind === 'chat' ? ' (chat)' : ''} uid=${account.uid} nickname="${account.nickname || ''}" region=${f.region} (${peer})`);

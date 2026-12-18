@@ -15,6 +15,9 @@ Patch libmatchserver.so (Go arm64, simbol utuh) secara per-gerbang:
 * fallback bot statis lama ditekan bila bot CS aktif.
 * postBannerEdge me-reset HP/status/posisi/state bot ke arena baru
   dan menyiarkan NotifyRevive + PRI + equip.
+  Timer/state tempur basi ronde lalu (heal/pause/reload/skill/
+  gloo/patrol/loot/revive/vehicle) dinolkan agar bot tidak diam
+  di awal ronde baru.
 * manusia yang join terlambat menggantikan satu bot faction yang sama,
   hanya bila pointer sesinya unik dan total faction-nya melebihi 4;
   CS tidak pernah fallback ke retireOneBRBot dan tidak tergantung
@@ -38,6 +41,15 @@ Patch libmatchserver.so (Go arm64, simbol utuh) secara per-gerbang:
   menuju spawn lawan dengan sebaran lateral tegak lurus.
 * friendly-fire mati di CS: applyDamage menolak damage antar ent
   se-faction (penyerang != korban, faction byte ent sama & nonzero).
+* spawn di dalam kotak merah: spawnA/spawnB adalah titik fence
+  klien (contra_squad_fences_positions.txt), bukan titik berdiri.
+  Manusia digeser hanya 1,1 m ke belakang fence (spawn_for_back)
+  dan bot 0,8 m (ordinal 1/2) / 1,1 m (ordinal 0/3) ke belakang
+  fence dengan lateral +-0,45/+-1,35 m: cukup lepas dari collider
+  pagar (tidak terdorong ke atas) tetapi tetap di dalam area
+  spawn. Geser lama 3,0/2,6 m menaruh pemain/bot di luar kotak
+  merah. Y tidak diubah dari Y fence (manusia) / Y arena terclamp
+  ke Y fence sendiri (bot), jadi tetap di lantai spawn.
 * spectator CS: spectateFor versi CS mencari session/bot hidup
   se-faction dulu, lalu faction lawan (asli hanya session+fallback,
   sehingga pemain solo yang mati tidak dapat target penonton).
@@ -71,7 +83,7 @@ CAVE_SIZE = 0x2000
 TRAIN_CAVE_OFF = 0x580600
 TRAIN_CAVE_SIZE = 0x2000
 TRAIN_CAVE_SHA256 = (
-    'df0a3987e5511c215a66f46c77a3d93278a06db8f537377dc9cb838e263c4cc0')
+    'c22d04cc54123740ae923146191e2a2caffc9c6dbba3e707e185218b30baf843')
 ZERO_SHA256 = (
     '9f1dcbc35c350d6027f98be0f5c8b43b42ca52b7604459c0c42be3aa88913d47')
 PHDR3_OFF = 0xe8
@@ -106,7 +118,7 @@ TRAIN_LABEL = dict(
     phase_step=0x5906b8, phase_relay=0x5906d0,
     phase_admit_first=0x5906e8, phase_admit_later=0x590700,
     phase_takeover=0x590718, spawn_cap=0x590730,
-    nav_roam=0x590ac8, nav_zone_goal=0x590b38,
+    nav_roam=0x590ac8, nav_zone_goal=0x590bb8,
     # Label nav training (target cabang TRAIN_SITES di bawah):
     nav_ground_y=0x5909d4, nav_ground_y_from=0x590a00,
     nav_trace_walk=0x590a2c, nav_eject=0x590ab4,
@@ -117,8 +129,8 @@ TRAIN_LABEL = dict(
 TRAIN_SITES = {
     0x4eb8b0: ('01845039', 0x14029358), 0x4eb8d4: ('3ff000f1', 0x14029397),
     0x4eb8f4: ('028c5039', 0x14029396), 0x4ec600: ('02845039', 0x1402901c),
-    0x4ec810: ('03845039', 0x14028f9c), 0x4efd24: ('238041fd', 0x140283a1),
-    0x4f0180: ('900b40f9', 0x14028252), 0x4f04e0: ('900b40f9', 0x14028196),
+    0x4ec810: ('03845039', 0x14028f9c), 0x4efd24: ('238041fd', 0x140283fe),
+    0x4f0180: ('900b40f9', 0x14028252), 0x4f04e0: ('900b40f9', 0x140281b6),
     0x4f4b5c: ('06845039', 0x14026ecd), 0x4f4cac: ('06a45039', 0x14026e83),
     0x4f9d74: ('06845039', 0x14025a2f), 0x4f9e98: ('87a45039', 0x14025a0e),
     0x4fc610: ('900b40f9', 0x140250f1), 0x4fc690: ('900b40f9', 0x140250dc),
@@ -127,11 +139,12 @@ TRAIN_SITES = {
     0x4fd960: ('900b40f9', 0x14024c33), 0x4fde60: ('900b40f9', 0x14024b15),
     0x4fefb0: ('900b40f9', 0x14024683), 0x500d00: ('e3031faa', 0x92800003),
     0x51b204: ('02845039', 0x1401d50f), 0x51b220: ('02a45039', 0x1401d532),
-    0x51c100: ('02845039', 0x1401d140), 0x51c1ec: ('a93dff97', 0x9401d27b),
+    0x51c100: ('02845039', 0x1401d140), 0x51c1ec: ('a93dff97', 0x9401d2d8),
     0x51cb8c: ('02845039', 0x1401ceb1), 0x51cba8: ('02a45039', 0x1401ced6),
     0x51d74c: ('01845039', 0x1401cbb5), 0x522494: ('02845039', 0x1401b873),
+    0x52e350: ('80000036', 0x14000004),  # shop rack cmd466 enter=1
     0x5224b0: ('02a45039', 0x1401b89a), 0x52d018: ('a60300b4', 0xb4000106),
-    0x52d01c: ('870300b4', 0xb40000e7), 0x52d498: ('e7fbffb4', 0xb431c507),
+    0x52d01c: ('870300b4', 0xb40000e7), 0x52d498: ('e7fbffb4', 0xb431d227),
 }
 SHARED_SITES = {
     0x4eb8b0, 0x4eb8d4, 0x4ec600, 0x4ec810, 0x4f0180, 0x4f04e0,
@@ -785,8 +798,11 @@ def build_cave(has_training):
     a.strd(3, SP, 0x60); a.strd(4, SP, 0x68); a.strd(5, SP, 0x70)
     a.bl(F['faceToward'])                 # d0..d2 = arah hadap
     a.strd(0, SP, 0x48); a.strd(1, SP, 0x50); a.strd(2, SP, 0x58)
-    # formasi kecil: lateral = ordinal*0.9 - 1.35 ;
-    # maju = 0.4 untuk ordinal 1/2 (jauh dari collider spawn)
+    # formasi di dalam kotak merah: lateral = ordinal*0.9 - 1.35 ;
+    # belakang fence = 1,1 m (ordinal 0/3) / 0,8 m (ordinal 1/2,
+    # sedikit lebih depan agar tidak menumpuk manusia di tengah
+    # yang 1,1 m di belakang fence). JANGAN 2,6-3,0 m: itu keluar
+    # kotak spawn (terbukti di perangkat).
     a.ldrx(16, SP, 0x98)
     a.scvtf(6, 16)
     a.ldrdlit(7, 'const_lat_step')
@@ -895,16 +911,21 @@ def build_cave(has_training):
     a.ret()
 
     # broadcast_pri(x0=m)
+    # frame 0x50 (bukan 0x40): stub morestack sendVarAll (argsize
+    # 0x30) men-spill argumen register ke [sp+8, sp+0x38); frame
+    # 0x40 menaruh x29 simpanan di sp+0x30 sehingga tertimpa x4
+    # (cap) saat stack tumbuh -> rantai FP rusak. m di sp+0x38,
+    # x29/x30 di sp+0x40, keduanya di atas area spill.
     a.label('broadcast_pri')
-    a.frame(0x40)
-    a.strx(0, SP, 0x28)
+    a.frame(0x50)
+    a.strx(0, SP, 0x38)
     a.bl(F['priPayload'])
     a.movr(4, 2); a.movr(3, 1); a.movr(2, 0)
-    a.ldrx(0, SP, 0x28)
+    a.ldrx(0, SP, 0x38)
     a.movw(1, 0x384)
     a.movx(5, 1)
     a.bl(F['sendVarAll'])
-    a.unframe(0x40)
+    a.unframe(0x50)
     a.ret()
 
     # send_equips_all(x0=m): equip semua bot ke tiap session
@@ -1259,6 +1280,27 @@ def build_cave(has_training):
     a.ldrx(3, SP, 0x60)
     a.ldrx(16, SP, 0x48)
     a.strb(16, 3, 0xbc)                   # pl.TeamIdx = ordinal tim
+    # Nolkan timer/state tempur basi ronde lalu (offset DWARF
+    # main.brBot) yang tidak direset place_bot: landedAt/
+    # placeRank/vehicleID/vehYaw/vehSpeed, vehGoal/vehNextAt/
+    # vehReverseEnd, nextStrafeAt, stuckSince, lastSeenAt,
+    # reactAt, lastHitAt, dan seluruh rentang reloadTill..
+    # reviveFinish (burst/pause/firing/heal/gloo/skill/patrol/
+    # loot/reviveTarget+reviveFinish). Timer absolut yang masih
+    # di masa depan membuat bot diam (heal/pause/revive/skill)
+    # di awal ronde baru; reviveTarget basi menunjuk ent ronde
+    # lalu. skillID/laneBias/stuckRef/lastSeenPos dipertahankan.
+    for lo, hi in ((0x1d8, 0x208), (0x228, 0x270), (0x3c8, 0x3e0),
+                   (0x400, 0x418), (0x438, 0x450), (0x458, 0x470),
+                   (0x478, 0x490), (0x498, 0x6a8)):
+        ztag = uniq('post_zero')
+        a.movx(16, lo)
+        a.label(ztag)
+        a.emit(0xF830687F)                # str xzr,[x3,x16]
+        a.addi(16, 16, 8)
+        a.cmpi(16, hi)
+        a.bcond(LT, ztag)
+    a.ldrx(3, SP, 0x60)                   # bot (x3 tidak berubah)
     a.ldrx(0, SP, 0x88)
     a.ldrw(1, 3, 0)
     a.bl('set_hp_life')
@@ -1644,8 +1686,10 @@ def build_cave(has_training):
     a.b(0x509094)
 
     # spawn_for_back: spawnFor mengembalikan titik fence persis;
-    # geser 3 m ke belakang fence agar tidak di dalam collider pagar
-    # (klien mendorong pemain ke atas). Y fence dipertahankan.
+    # geser 1,1 m ke belakang fence: lepas dari collider pagar
+    # (klien mendorong pemain ke atas bila di dalam collider)
+    # tetapi tetap di dalam kotak merah area spawn. Geser lama
+    # 3 m keluar kotak. Y fence dipertahankan persis (lantai).
     a.label('spawn_for_back')
     # frame 0x70: morestack arg-area spawnFor tidak menimpa frame/x29/x30
     a.frame(0x70)
@@ -1673,9 +1717,13 @@ def build_cave(has_training):
     data_double('const_nav_lat_mid', 1.8)
     data_double('const_lat_step', 0.9)
     data_double('const_lat_mid', 1.35)
-    data_double('const_fwd', -2.6)
-    data_double('const_back', 3.0)
-    data_double('const_back_neg', -3.0)
+    # Offset spawn dari titik fence (lihat spawn_for_back/place_bot):
+    # const_back = manusia 1,1 m ke belakang fence;
+    # const_back_neg/const_fwd = bot ordinal 0/3 dan 1/2, bertanda
+    # maju (negatif = ke belakang fence).
+    data_double('const_fwd', -0.8)
+    data_double('const_back', 1.1)
+    data_double('const_back_neg', -1.1)
 
     cave = a.resolve()
     assert len(cave) <= CAVE_SIZE, len(cave)
@@ -1731,7 +1779,8 @@ def sites(labels):
         0x4fe410: ('900b40f9', b(0x4fe410, 'find_path')),
         # retire CS bebas MATCH_BOT (ldr x1,[x27,#0xfa8]):
         0x51c5e4: ('61d747f9', b(0x51c5e4, 'retire_target')),
-        # spawn manusia 3 m di belakang fence (semua jalur):
+        # spawn manusia 1,1 m di belakang fence, di dalam kotak
+        # merah (semua jalur):
         0x51c240: ('c43f0094', bl(0x51c240, 'spawn_for_back')),
         0x51c51c: ('0d3f0094', bl(0x51c51c, 'spawn_for_back')),
         0x520ca8: ('2a2d0094', bl(0x520ca8, 'spawn_for_back')),

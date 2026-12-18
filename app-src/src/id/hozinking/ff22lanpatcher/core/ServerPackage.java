@@ -15,7 +15,7 @@ import java.security.MessageDigest;
 /**
  * Server lengkap FF22LAN tidak lagi tertanam di APK patcher (patcher
  * tetap kecil). Paketnya disimpan sebagai aset rilis GitHub terpisah
- * (tag tetap {@code server-v1}); patcher mengunduhnya sekali,
+ * (tag tetap {@code server-v2}); patcher mengunduhnya sekali,
  * memverifikasi ukuran + SHA-256, lalu menyimpannya sebagai cache di
  * folder berkas aplikasi. Patch berikutnya memakai cache tanpa unduh.
  *
@@ -30,10 +30,10 @@ public final class ServerPackage {
     public static final String FILE_NAME = "ff22server-full.zip";
     public static final String DOWNLOAD_URL =
             "https://github.com/hozin-king/ff22lan-patcher/releases/download/"
-                    + "server-v1/ff22server-full.zip";
-    public static final long EXPECTED_SIZE = 15149798L;
+                    + "server-v2/ff22server-full.zip";
+    public static final long EXPECTED_SIZE = 15161671L;
     public static final String EXPECTED_SHA256 =
-            "be52df318f737a2569fcaf61e7ebcaa5552457a4f363e21885ff60d3f6c3b9c4";
+            "7afacfa526d4fc5391857089bd16cba35b44f352539361526e3d517983b6ef37";
 
     private ServerPackage() {
     }

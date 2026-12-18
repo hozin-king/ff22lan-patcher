@@ -42,7 +42,11 @@ async function handler(reqObj, ctx) {
     }
     const { room } = await rooms.startMatch(ctx.account.uid, reqObj.room_id);
     const matchId = await matchmaker.nextMatchId();
-    const serverAddr = fleet.pickServer() || matchmaker.staticAddr(ctx.localAddress);
+    // Fleet: one shared instance. Static: per-member address below
+    // (each member's own gateway host, mmhost) — the starter's host
+    // for everybody sent guests to 127.0.0.1/relay (see matchmaker).
+    const fleetAddr = fleet.pickServer();
+    const serverAddr = fleetAddr || matchmaker.staticAddr(ctx.localAddress);
     // Remember the running match on the room record so a spectator who
     // enters mid-match can be handed off immediately (see _roomops).
     room.last_match_id = matchId;
@@ -113,18 +117,30 @@ async function handler(reqObj, ctx) {
       if (!account) {
         // Repo miss must not strand a seated player in the lobby while
         // everyone else launches: hand off from the room member record.
-        account = {
-          uid: m.account_id, account_id: m.account_id,
-          nickname: m.nickname || 'Player', region: ctx.account.region,
-          rank: m.rank || 0,
-          selected_items: { head_pic: m.head_pic || 0, banner_id: m.banner_id || 0 }
-        };
+        account = matchmaker.accountFromSnapshot({
+          ...m, uid: m.account_id, account_id: m.account_id,
+          region: m.region || ctx.account.region,
+          selected_items: {
+            avatar_id: m.avatar_id || 0, skin_color: m.skin_color || 0,
+            clothes: m.clothes || [], slots: m.slots || [],
+            shows: m.shows || [], head_pic: m.head_pic || 0,
+            banner_id: m.banner_id || 0
+          }
+        });
         ctx.logger.warn(`[room] start uid=${m.account_id} repo miss — handoff from room record`);
       }
       // Playing members AND spectators get the handoff (spectators carry
       // role=2 in their token; see _roomops.pushSuss). Dummy members have
       // no account/session — the match server fills their seats with bots.
-      roomops.pushSuss(account, room, matchId, serverAddr, m);
+      let memberAddr = serverAddr;
+      if (!fleetAddr) {
+        try {
+          const bus1 = getBus();
+          const stamped = bus1 ? await bus1.hget('mmhost', String(m.account_id)) : null;
+          if (stamped) memberAddr = matchmaker.staticAddr(stamped);
+        } catch (_) { /* starter address stands */ }
+      }
+      roomops.pushSuss(account, room, matchId, memberAddr, m);
       handedOff += 1;
     }
     ctx.logger.info(`[room] START match=${matchId} room=${room.id} type=${room.room_type} mode=${room.game_mode} map=${room.map_id} -> ${serverAddr} handoff=${handedOff} dummySkipped=${dummySkipped}`);

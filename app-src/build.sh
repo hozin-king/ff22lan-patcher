@@ -24,7 +24,7 @@ if [ -f "$ROOT/classes3-patched.dex" ]; then
 fi
 if [ -d "$ROOT/server-patch/src" ]; then
     # Server lengkap TIDAK tertanam lagi: patcher mengunduhnya sekali
-    # dari aset rilis GitHub (tag server-v1, lihat ServerPackage.java),
+    # dari aset rilis GitHub (tag server-v2, lihat ServerPackage.java),
     # memverifikasi SHA-256, lalu cache. Patcher tetap kecil.
     rm -rf "$APP_SRC/assets/patch/ff22patch"
     mkdir -p "$APP_SRC/assets/patch/ff22patch"
@@ -74,8 +74,8 @@ echo "== aapt2 link (manifest + resources + assets) =="
     "$BUILD/res.zip" \
     --min-sdk-version 26 \
     --target-sdk-version 34 \
-    --version-code 8 \
-    --version-name 2.7.0
+    --version-code 9 \
+    --version-name 2.8.0
 
 echo "== masukkan classes.dex =="
 python3 - "$BUILD/patcher-unsigned.apk" "$BUILD/dex/classes.dex" <<'PY'
