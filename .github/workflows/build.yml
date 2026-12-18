@@ -1,0 +1,39 @@
+name: Build and Release Patcher APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android platform and build-tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+      - name: Test module registry
+        run: bash modules/test-registry.sh
+      - name: Build APK
+        run: ANDROID_SDK="$ANDROID_HOME" bash app-src/build.sh "$GITHUB_WORKSPACE/ff22lan-patcher.apk"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ff22lan-patcher-apk
+          path: ff22lan-patcher.apk
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.2.${{ github.run_number }}
+          name: Universal Patcher v2.2.${{ github.run_number }}
+          files: ff22lan-patcher.apk
+          body: |
+            Universal Patcher v2.2 — FF22 LAN patcher modular (CS, Evo, Redeem, Ranked, Training, Bot, Server).
+            Logo FF22 Patcher, modul CS/Evo/Redeem diperbaiki, output menimpa ff22lan-patched.apk lama.
