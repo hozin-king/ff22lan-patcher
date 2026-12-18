@@ -99,6 +99,7 @@ public final class FullLog {
     private static String mirrorState = "not-tried";
     private static long lastMirrorAttemptMs = 0;
     private static long lastFlushMs = 0;
+    private static long mirrorOffset = 0;
     private static boolean threadsStarted = false;
 
     private FullLog() {}
@@ -120,7 +121,8 @@ public final class FullLog {
                 primaryWriter = openAppend(primaryFile);
                 primaryBytes = primaryFile.length();
                 initialized = true;
-                openMirrorLocked(false);
+                openMirrorLocked(true);
+                mirrorOffset = 0;
                 // Buffered pre-init lines first, in seq order.
                 for (String line : PRE_INIT) writeLineLocked(line, false);
                 PRE_INIT.clear();
@@ -216,15 +218,6 @@ public final class FullLog {
                 primaryWriter.write('\n');
                 primaryBytes += bytes;
             }
-            if (mirrorWriter != null) {
-                try {
-                    mirrorWriter.write(line);
-                    mirrorWriter.write('\n');
-                } catch (Throwable th) {
-                    closeMirrorLocked();
-                    mirrorState = "write-failed:" + th.getClass().getSimpleName();
-                }
-            }
             long now = System.currentTimeMillis();
             if (now - lastFlushMs >= FLUSH_INTERVAL_MS) flushLocked();
         } catch (Throwable th) {
@@ -242,7 +235,41 @@ public final class FullLog {
     private static void flushLocked() {
         lastFlushMs = System.currentTimeMillis();
         try { if (primaryWriter != null) primaryWriter.flush(); } catch (Throwable ignored) {}
+        syncMirrorLocked();
         try { if (mirrorWriter != null) mirrorWriter.flush(); } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Mirror = salinan berkas primer utuh, disinkronkan dari offset
+     * terakhir. Node dan matchserver menempel langsung ke primer;
+     * menulis mirror hanya dari baris dex (cara lama) membuat log
+     * Node/match hilang dari Download yang dikirim Kas.
+     */
+    private static void syncMirrorLocked() {
+        if (mirrorWriter == null || primaryFile == null) return;
+        try {
+            long len = primaryFile.length();
+            if (len < mirrorOffset) mirrorOffset = 0;
+            if (len == mirrorOffset) return;
+            java.io.FileInputStream in = new java.io.FileInputStream(primaryFile);
+            try {
+                long skipped = 0;
+                while (skipped < mirrorOffset) {
+                    long n = in.skip(mirrorOffset - skipped);
+                    if (n <= 0) break;
+                    skipped += n;
+                }
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    mirrorWriter.write(new String(buf, 0, n, "UTF-8"));
+                    mirrorOffset += n;
+                }
+            } finally { in.close(); }
+        } catch (Throwable th) {
+            closeMirrorLocked();
+            mirrorState = "write-failed:" + th.getClass().getSimpleName();
+        }
     }
 
     private static String format(String level, String tag, String msg) {
@@ -699,7 +726,8 @@ public final class FullLog {
         synchronized (LOCK) {
             if (initialized && mirrorWriter == null
                     && System.currentTimeMillis() - lastMirrorAttemptMs >= 60000) {
-                openMirrorLocked(false);
+                openMirrorLocked(true);
+                mirrorOffset = 0;
                 writeLineLocked(format("I", TAG, "mirror retry state=" + mirrorState), true);
             }
         }
@@ -710,12 +738,16 @@ public final class FullLog {
         Set<Integer> udpBound = listeningPorts("/proc/net/udp", false);
         udpBound.addAll(listeningPorts("/proc/net/udp6", false));
         for (int port : TCP_PORTS) {
+            boolean up = tcpListen.contains(Integer.valueOf(port))
+                    || tcpConnectable(port);
             sb.append(" tcp").append(port).append('=')
-              .append(tcpListen.contains(Integer.valueOf(port)) ? "LISTEN" : "-");
+              .append(up ? "LISTEN" : "-");
         }
         for (int port : UDP_PORTS) {
+            boolean up = udpBound.contains(Integer.valueOf(port))
+                    || udpBoundProbe(port);
             sb.append(" udp").append(port).append('=')
-              .append(udpBound.contains(Integer.valueOf(port)) ? "BOUND" : "-");
+              .append(up ? "BOUND" : "-");
         }
         String[] procs = markerPids();
         sb.append(" procs match=").append(procs[0])
@@ -728,7 +760,35 @@ public final class FullLog {
         flush();
     }
 
-    /** Local ports in LISTEN (tcp) / bound (udp) from /proc/net; no probing. */
+    /** /proc/net ditolak SELinux di perangkat Kas: probe soket nyata. */
+    private static boolean tcpConnectable(int port) {
+        java.net.Socket sock = null;
+        try {
+            sock = new java.net.Socket();
+            sock.connect(new java.net.InetSocketAddress("127.0.0.1", port), 250);
+            return true;
+        } catch (Throwable th) {
+            return false;
+        } finally {
+            if (sock != null) try { sock.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean udpBoundProbe(int port) {
+        java.net.DatagramSocket sock = null;
+        try {
+            sock = new java.net.DatagramSocket(null);
+            sock.setReuseAddress(false);
+            sock.bind(new java.net.InetSocketAddress(port));
+            return false;
+        } catch (Throwable th) {
+            return true;
+        } finally {
+            if (sock != null) sock.close();
+        }
+    }
+
+    /** Local ports in LISTEN (tcp) / bound (udp) from /proc/net. */
     private static Set<Integer> listeningPorts(String path, boolean tcp) {
         Set<Integer> ports = new HashSet<Integer>();
         BufferedReader reader = null;

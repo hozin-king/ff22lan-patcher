@@ -532,6 +532,13 @@ public final class ServerBootstrap {
                 return false;
             }
             int holder = udpHolderPid();
+            if (pid <= 0 && matchPortBound()) {
+                Log.i(TAG, "matchserver bind terverifikasi UDP "
+                        + MATCH_PORT + " (pid tidak terbaca)");
+                FullLog.stage(TAG, "match.bind.verified",
+                        "pid=-1 udpPort=" + MATCH_PORT);
+                return true;
+            }
             if (holder == pid) {
                 Log.i(TAG, "matchserver bind terverifikasi UDP "
                         + MATCH_PORT + " pid=" + pid);
@@ -590,6 +597,80 @@ public final class ServerBootstrap {
      * me-restart hanya bila MATCH_STOP_FILE menyasar pid-nya (dihentikan
      * bootstrap baru) atau pidfile sudah diambil alih instance lain.
      */
+    /**
+     * PID proses anak tanpa Process.pid() (tidak ada di Android —
+     * NoSuchMethodError di perangkat Kas): refleksi field pid
+     * UNIXProcess, fallback -1. Supervisor tetap jalan walau -1:
+     * drain + waitFor tidak butuh pid.
+     */
+    private static int processPid(Process process) {
+        try {
+            java.lang.reflect.Field f =
+                    process.getClass().getDeclaredField("pid");
+            f.setAccessible(true);
+            return f.getInt(process);
+        } catch (Throwable th) {
+            Log.w(TAG, "pid matchserver tidak terbaca: " + th.getMessage());
+            FullLog.stage(TAG, "match.pid.unreadable", "");
+            return -1;
+        }
+    }
+
+    /** Semua pid libmatchserver selain proses sendiri (scan cmdline). */
+    private static java.util.List<Integer> matchServerPids() {
+        java.util.List<Integer> out = new java.util.ArrayList<Integer>();
+        File[] procs = new File("/proc").listFiles();
+        if (procs == null) return out;
+        for (File proc : procs) {
+            String name = proc.getName();
+            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
+            try {
+                int pid = Integer.parseInt(name);
+                if (pid != android.os.Process.myPid()
+                        && isMatchServerPid(pid)) {
+                    out.add(Integer.valueOf(pid));
+                }
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /**
+     * Bunuh SEMUA matchserver lama/yatim (pidfile bisa hilang dan
+     * /proc/net/udp bisa ditolak SELinux sehingga killPortHolder buta;
+     * scan cmdline terbukti jalan di log Kas). Dipanggil sebelum start
+     * dan tiap restart supervisor.
+     */
+    private static void killAllMatchServers(Context context) {
+        java.util.List<Integer> pids = matchServerPids();
+        if (pids.isEmpty()) return;
+        Log.i(TAG, "menghentikan " + pids.size()
+                + " matchserver lama/yatim: " + pids);
+        FullLog.stage(TAG, "match.orphans.stop.begin",
+                "count=" + pids.size() + " pids=" + pids);
+        for (Integer pid : pids) {
+            try {
+                writeTextFile(matchStopFile(context), pid + "\n");
+            } catch (Throwable ignored) {}
+            signalPid(pid.intValue(), "-TERM");
+        }
+        long deadline = System.currentTimeMillis() + 2000;
+        while (System.currentTimeMillis() < deadline
+                && !matchServerPids().isEmpty()) {
+            try { Thread.sleep(100); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt(); break;
+            }
+        }
+        for (Integer pid : matchServerPids()) {
+            signalPid(pid.intValue(), "-KILL");
+        }
+        File stop = matchStopFile(context);
+        if (stop.exists()) stop.delete();
+        FullLog.stage(TAG, "match.orphans.stop.done",
+                "remaining=" + matchServerPids().size());
+    }
+
     private static void superviseMatchServer(Context context, String str) {
         File file = new File(context.getApplicationInfo().nativeLibraryDir,
                 "libmatchserver.so");
@@ -600,6 +681,7 @@ public final class ServerBootstrap {
             return;
         }
         killOldMatchServer(context);
+        killAllMatchServers(context);
         if (matchPortBound()) {
             Log.w(TAG, "UDP " + MATCH_PORT + " sudah terikat sebelum start "
                     + "(instance lama tanpa pidfile?); matchserver baru "
@@ -639,9 +721,13 @@ public final class ServerBootstrap {
                                 "PATH=/system/bin",
                                 "HOME=" + context.getFilesDir().getAbsolutePath()},
                         context.getFilesDir());
-                pid = (int) process.pid();
+                // Drain SEBELUM apa pun: pipa stdout/stderr yang tidak
+                // dibaca terisi dan memblokir matchserver (log Kas
+                // 18 Des: pid() melempar sebelum drain, 7 instance yatim
+                // menumpuk, waiting island diam).
                 drainStream(process.getInputStream(), "FF22Match");
                 drainStream(process.getErrorStream(), "FF22Match");
+                pid = processPid(process);
                 try {
                     writeTextFile(matchPidFile(context), pid + "\n");
                 } catch (Throwable th) {
@@ -684,6 +770,11 @@ public final class ServerBootstrap {
                     backoffMs = 1000;
                 }
             } catch (Throwable th) {
+                // Jangan tinggalkan instance yatim: bunuh proses attempt
+                // ini sebelum restart, apa pun penyebab gagalnya.
+                if (process != null) {
+                    try { process.destroy(); } catch (Throwable ignored) {}
+                }
                 Log.e(TAG, "matchserver supervisor gagal attempt=" + attempt, th);
                 FullLog.e(TAG, "stage=match.supervisor.failed attempt=" + attempt, th);
                 if (pid > 0 && stopRequestedFor(context, pid)) {
@@ -707,6 +798,7 @@ public final class ServerBootstrap {
                 if (pf > 0 && pf != pid && isMatchServerPid(pf)) return;
             }
             killPortHolder(context);
+            killAllMatchServers(context);
             backoffMs = Math.min(backoffMs * 2, 30000);
         }
     }
