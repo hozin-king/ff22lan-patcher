@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.view.View;
 import android.widget.Button;
@@ -24,27 +25,35 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import id.hozinking.ff22lanpatcher.core.AtomicOutputCommitter;
 import id.hozinking.ff22lanpatcher.core.PatcherCore;
 
 /**
- * UI patcher FF22LAN: pilih APK sumber dan APK output lewat SAF
- * (Storage Access Framework), lalu patch + tanda tangani v2.
+ * UI patcher FF22LAN: pilih APK sumber dan folder output lewat SAF
+ * (Storage Access Framework), lalu patch + tanda tangani v2. Nama output
+ * selalu tetap; hasil sebelumnya ditimpa lewat berkas sementara dan
+ * cadangan sementara, bukan salinan bernomor.
  * Semua teks Bahasa Indonesia, dibangun programatik tanpa resource.
  */
 public class MainActivity extends Activity {
 
     private static final int REQ_PICK_INPUT = 1;
     private static final int REQ_PICK_OUTPUT = 2;
+    private static final String OUTPUT_NAME = "ff22lan-patched.apk";
+    private static final String TEMP_NAME = ".ff22lan-patched.apk.tmp";
+    private static final String BACKUP_NAME = ".ff22lan-patched.apk.bak";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     private Uri inputUri;
-    private Uri outputUri;
+    private Uri outputTreeUri;
     private boolean busy;
 
     private TextView inputLabel;
@@ -84,8 +93,10 @@ public class MainActivity extends Activity {
                 + "assets/ff22patch/, menerapkan patch byte libmatchserver.so, "
                 + "membuang tanda tangan lama, menyelaraskan berkas .so, lalu "
                 + "menandatangani ulang (APK Signature Scheme v2). "
-                + "Karena kunci tanda tangan berubah, APK lama harus di-uninstall "
-                + "sebelum memasang hasil patch.");
+                + "Hasil selalu bernama " + OUTPUT_NAME + "; bila hasil sebelumnya "
+                + "ada di folder yang sama, hasil itu ditimpa dan tidak dibuat "
+                + "salinan bernomor. Karena kunci tanda tangan berubah, APK lama "
+                + "harus di-uninstall sebelum memasang hasil patch.");
         subtitle.setPadding(0, dp(4), 0, dp(12));
         root.addView(subtitle);
 
@@ -114,23 +125,22 @@ public class MainActivity extends Activity {
         root.addView(inputLabel);
 
         pickOutputButton = new Button(this);
-        pickOutputButton.setText("2. Pilih lokasi APK hasil");
+        pickOutputButton.setText("2. Pilih folder APK hasil");
         pickOutputButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("application/vnd.android.package-archive");
-                intent.putExtra(Intent.EXTRA_TITLE, "ff22lan-patched.apk");
-                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
                 startActivityForResult(intent, REQ_PICK_OUTPUT);
             }
         });
         root.addView(pickOutputButton);
 
         outputLabel = new TextView(this);
-        outputLabel.setText("APK hasil: belum dipilih");
+        outputLabel.setText("APK hasil: " + OUTPUT_NAME + " (folder belum dipilih)");
         outputLabel.setPadding(0, dp(4), 0, dp(10));
         root.addView(outputLabel);
 
@@ -218,9 +228,11 @@ public class MainActivity extends Activity {
             appendLog("APK sumber dipilih: " + displayName(uri));
             validatePickedInput();
         } else if (requestCode == REQ_PICK_OUTPUT) {
-            outputUri = uri;
-            outputLabel.setText("APK hasil: " + displayName(uri));
-            appendLog("APK hasil: " + displayName(uri));
+            outputTreeUri = uri;
+            outputLabel.setText("APK hasil: " + displayName(uri) + "/" + OUTPUT_NAME
+                    + " (menimpa hasil sebelumnya)");
+            appendLog("Folder hasil dipilih: " + displayName(uri)
+                    + "; nama tetap " + OUTPUT_NAME + ".");
         }
         updateButtons();
     }
@@ -250,7 +262,7 @@ public class MainActivity extends Activity {
                     for (String warning : v.warnings) {
                         appendLogUi("Peringatan: " + warning);
                     }
-                    setBusyUi(false, "APK sumber valid. Pilih lokasi hasil, lalu mulai patch.");
+                    setBusyUi(false, "APK sumber valid. Pilih folder hasil, lalu mulai patch.");
                 } catch (final Exception e) {
                     appendLogUi("Validasi gagal: " + messageOf(e));
                     setBusyUi(false, "APK sumber tidak valid — lihat log.");
@@ -261,18 +273,22 @@ public class MainActivity extends Activity {
     }
 
     private void startPatch() {
-        if (inputUri == null || outputUri == null || busy) {
+        if (inputUri == null || outputTreeUri == null || busy) {
             return;
         }
         final Uri in = inputUri;
-        final Uri out = outputUri;
+        final Uri outTree = outputTreeUri;
         final String difficulty = selectedDifficulty();
         setBusy(true, "Mem-patch… jangan tutup aplikasi.");
         progressBar.setProgress(0);
         executor.execute(new Runnable() {
             @Override
             public void run() {
+                Uri temporary = null;
                 try {
+                    recoverOutputState(outTree);
+                    temporary = createFixedChild(outTree, TEMP_NAME);
+                    final Uri temporaryOutput = temporary;
                     PatcherCore.Result result = PatcherCore.patch(
                             new PatcherCore.InputSupplier() {
                                 @Override
@@ -288,10 +304,11 @@ public class MainActivity extends Activity {
                             new PatcherCore.OutputSupplier() {
                                 @Override
                                 public OutputStream open() throws IOException {
-                                    OutputStream stream =
-                                            getContentResolver().openOutputStream(out, "wt");
+                                    OutputStream stream = getContentResolver()
+                                            .openOutputStream(temporaryOutput, "wt");
                                     if (stream == null) {
-                                        throw new IOException("Tidak bisa membuka APK hasil.");
+                                        throw new IOException(
+                                                "Tidak bisa membuka berkas hasil sementara.");
                                     }
                                     return stream;
                                 }
@@ -300,18 +317,173 @@ public class MainActivity extends Activity {
                             getCacheDir(),
                             listener(),
                             optionsWithDifficulty(difficulty));
-                    setBusyUi(false, "Selesai. APK hasil " + result.outputBytes
-                            + " byte, siap dipasang (uninstall APK lama dulu).");
+                    Map<String, Uri> children = listTreeChildren(outTree);
+                    AtomicOutputCommitter.CommitResult<Uri> committed =
+                            AtomicOutputCommitter.commit(
+                                    new SafOutputStore(),
+                                    temporaryOutput,
+                                    children.get(OUTPUT_NAME),
+                                    children.get(BACKUP_NAME),
+                                    OUTPUT_NAME,
+                                    BACKUP_NAME);
+                    temporary = null;
+                    appendLogUi(committed.replacedPrevious
+                            ? "Hasil sebelumnya ditimpa: " + OUTPUT_NAME + "."
+                            : "Hasil dibuat: " + OUTPUT_NAME + ".");
+                    if (!committed.backupDeleted) {
+                        appendLogUi("Peringatan: cadangan sementara " + BACKUP_NAME
+                                + " belum terhapus; hapus manual bila masih ada.");
+                    }
+                    setBusyUi(false, "Selesai. " + OUTPUT_NAME + " (" + result.outputBytes
+                            + " byte) siap dipasang (uninstall APK lama dulu).");
                     toastUi("Patch selesai");
                 } catch (final Exception e) {
+                    if (temporary != null) {
+                        try {
+                            deleteDocumentQuietly(temporary);
+                        } catch (Exception ignored) {
+                            // Kegagalan membersihkan berkas sementara tidak
+                            // boleh menutupi penyebab patch gagal.
+                        }
+                    }
                     appendLogUi("Patch gagal: " + messageOf(e));
-                    appendLogUi("Berkas hasil mungkin tidak lengkap — hapus berkas hasil "
-                            + "lalu coba lagi.");
+                    appendLogUi("Hasil sebelumnya tidak ditimpa bila patch belum selesai; "
+                            + "berkas sementara dibersihkan.");
                     setBusyUi(false, "Patch gagal — lihat log.");
                     toastUi("Patch gagal");
                 }
             }
         });
+    }
+
+    /**
+     * Pulihkan keadaan sisa proses yang terputus sebelum patch baru dimulai:
+     * cadangan tanpa output tetap adalah hasil lama yang harus dikembalikan;
+     * cadangan bersama output tetap dan berkas sementara adalah sisa yang
+     * aman dihapus. Dengan begitu nama tetap tidak pernah digandakan.
+     */
+    private void recoverOutputState(Uri treeUri) throws Exception {
+        Map<String, Uri> children = listTreeChildren(treeUri);
+        Uri output = children.get(OUTPUT_NAME);
+        Uri backup = children.get(BACKUP_NAME);
+        Uri temporary = children.get(TEMP_NAME);
+        if (temporary != null) {
+            deleteDocumentQuietly(temporary);
+            appendLogUi("Berkas sementara sisa dibersihkan.");
+        }
+        if (backup != null && output == null) {
+            Uri restored = renameDocumentChecked(backup, OUTPUT_NAME);
+            if (restored == null) {
+                throw new IOException("Gagal memulihkan hasil lama dari cadangan.");
+            }
+            appendLogUi("Hasil lama dipulihkan dari cadangan sementara.");
+        } else if (backup != null) {
+            deleteDocumentQuietly(backup);
+            appendLogUi("Cadangan sementara sisa dibersihkan.");
+        }
+    }
+
+    private Uri createFixedChild(Uri treeUri, String name) throws Exception {
+        Map<String, Uri> children = listTreeChildren(treeUri);
+        Uri stale = children.get(name);
+        if (stale != null) {
+            deleteDocumentQuietly(stale);
+        }
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri));
+        Uri created = DocumentsContract.createDocument(getContentResolver(), parent,
+                "application/vnd.android.package-archive", name);
+        if (created == null) {
+            throw new IOException("Tidak bisa membuat berkas sementara " + name + ".");
+        }
+        String actualName = displayName(created);
+        if (!name.equals(actualName)) {
+            deleteDocumentQuietly(created);
+            throw new IOException("Penyedia berkas mengubah nama menjadi " + actualName
+                    + "; patch dibatalkan agar tidak ada salinan bernomor.");
+        }
+        return created;
+    }
+
+    private Map<String, Uri> listTreeChildren(Uri treeUri) throws IOException {
+        String treeDocumentId = DocumentsContract.getTreeDocumentId(treeUri);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri, treeDocumentId);
+        Map<String, Uri> children = new HashMap<String, Uri>();
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(childrenUri,
+                    new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                            DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                    null, null, null);
+            if (cursor == null) {
+                throw new IOException("Tidak bisa membaca folder hasil.");
+            }
+            while (cursor.moveToNext()) {
+                String documentId = cursor.getString(0);
+                String name = cursor.getString(1);
+                if (documentId != null && name != null) {
+                    children.put(name, DocumentsContract.buildDocumentUriUsingTree(
+                            treeUri, documentId));
+                }
+            }
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return children;
+    }
+
+    private Uri renameDocumentChecked(Uri document, String newName) throws IOException {
+        Uri renamed = DocumentsContract.renameDocument(
+                getContentResolver(), document, newName);
+        if (renamed == null) {
+            throw new IOException("Penyedia berkas menolak mengganti nama ke " + newName + ".");
+        }
+        String actualName = displayName(renamed);
+        if (!newName.equals(actualName)) {
+            throw new IOException("Penyedia berkas mengubah nama menjadi " + actualName
+                    + "; dibatalkan agar tidak ada salinan bernomor.");
+        }
+        return renamed;
+    }
+
+    private void deleteDocumentQuietly(Uri document) throws IOException {
+        if (document != null && !DocumentsContract.deleteDocument(
+                getContentResolver(), document)) {
+            throw new IOException("Tidak bisa menghapus " + displayName(document) + ".");
+        }
+    }
+
+    /** Adapter SAF untuk penukaran atomik output tetap. */
+    private final class SafOutputStore implements AtomicOutputCommitter.Store<Uri> {
+        @Override
+        public boolean exists(Uri item) {
+            Cursor cursor = null;
+            try {
+                cursor = getContentResolver().query(item,
+                        new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID},
+                        null, null, null);
+                return cursor != null && cursor.moveToFirst();
+            } catch (Exception ignored) {
+                return false;
+            } finally {
+                if (cursor != null) {
+                    cursor.close();
+                }
+            }
+        }
+
+        @Override
+        public void delete(Uri item) throws Exception {
+            deleteDocumentQuietly(item);
+        }
+
+        @Override
+        public Uri rename(Uri item, String newName) throws Exception {
+            return renameDocumentChecked(item, newName);
+        }
     }
 
     private String selectedDifficulty() {
@@ -435,7 +607,7 @@ public class MainActivity extends Activity {
         }
         pickInputButton.setEnabled(!busy);
         pickOutputButton.setEnabled(!busy);
-        startButton.setEnabled(!busy && inputUri != null && outputUri != null);
+        startButton.setEnabled(!busy && inputUri != null && outputTreeUri != null);
     }
 
     private void setBusy(boolean value, String status) {

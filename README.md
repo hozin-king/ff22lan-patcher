@@ -34,7 +34,7 @@ terpatch siap pasang — tanpa unduh ulang game besar, tanpa unggah APK ke mana 
 ## Cara pakai
 
 1. Pasang `ff22lan-patcher.apk` dari Releases.
-2. Buka patcher, pilih APK FF22LAN asli, pilih lokasi output, pilih kesulitan Training.
+2. Buka patcher, pilih APK FF22LAN asli, pilih folder output, pilih kesulitan Training. Hasil selalu bernama `ff22lan-patched.apk`; hasil sebelumnya di folder itu ditimpa lewat berkas sementara + cadangan sementara yang dihapus sesudah sukses, tanpa salinan bernomor.
 3. Tekan Patch, tunggu selesai.
 4. Copot FF22LAN lama (kunci tanda tangan berubah), pasang APK hasil patch.
 

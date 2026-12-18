@@ -1,8 +1,7 @@
 # Universal Patcher
 
 Aplikasi Android kecil gaya LSPatch modular, Java murni, tanpa Gradle.
-Logo/ikon adaptive terpasang dari `res/`. Memilih APK dan lokasi output
-lewat SAF, lalu modul yang cocok dipilih otomatis:
+Logo/ikon adaptive terpasang dari `res/`. Memilih APK dan folder output lewat SAF, lalu modul yang cocok dipilih otomatis. Nama hasil selalu `ff22lan-patched.apk`; hasil sebelumnya ditimpa atomik memakai `.ff22lan-patched.apk.tmp` dan cadangan `.ff22lan-patched.apk.bak` yang dihapus sesudah sukses, tanpa salinan bernomor:
 
 Fitur hasil patch: auto-login offline, guild + 20 player dummy,
 V-Badge/Unlock-All otomatis, bot dummy training (bergerak, menembak,
@@ -52,7 +51,8 @@ app-src/
   AndroidManifest.xml
   build.sh                 # javac -> d8 -> aapt2 -> zipalign -> apksigner
   src/id/hozinking/ff22lanpatcher/
-    MainActivity.java      # UI Bahasa Indonesia + SAF
+    MainActivity.java      # UI Bahasa Indonesia + SAF folder output tetap
+    core/AtomicOutputCommitter.java # timpa output + rollback cadangan
     core/PatcherCore.java        # validasi + salin ZIP streaming + alignment
     core/MatchServerPatches.java # DAFTAR PATCH BYTE terpusat (ganti di sini)
     core/ApkSignerV2.java        # signer v2 murni Java
@@ -65,6 +65,7 @@ app-src/
   test/
     TestMain.java          # uji logika di JVM desktop
     ModuleRegistryTest.java # cocok/tolak/ambigu + AXML nyata opsional
+    AtomicOutputCommitterTest.java # timpa output tetap + rollback
     run-module-tests.sh     # jalankan tes registry modular
     make_synthetic_mini.py # APK mini lama; kini sengaja ditolak modul strict
 ```
