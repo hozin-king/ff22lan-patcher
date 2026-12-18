@@ -31,9 +31,10 @@ idempoten (output sama dengan input).
 
 - `MATCH_CS_BOT=1` — gerbang utama. Bila mati, patch CS tidak aktif dan
   bot fallback lama juga mati.
-- `MATCH_BR_BOT_DIFFICULTY` — mengatur AI bot CS: `-1` membuat bot diam
-  (step mati, relay tetap jalan), `0` ke atas aktif. Nilai ini juga
-  dipakai bot BR/training.
+- `MATCH_BR_BOT_DIFFICULTY` — kualitas AI BR (reaksi/akurasi).
+  Nilai `-1` (Diam, pilihan UI training) TIDAK lagi mematikan bot
+  CS: gerbang step CS selalu aktif sejak perbaikan nav arena
+  18 Des 2026. Nilai ini tetap dipakai bot BR/training.
 - `MATCH_BOT` tidak wajib untuk CS: target spawn dan retire dipaksa
   lokal khusus CS, tidak membaca target `MATCH_BOT`. BR asli tidak
   berubah.
@@ -83,14 +84,26 @@ idempoten (output sama dengan input).
   vest 301, helmet 201, gloo 3. Field path/nav direset
   (`navPath` len, `navIdx`, `nextPathAt`, `pathStep`, flank/reset,
   `zoneGoalStage`, `curSpeed`, `jumpFrac`).
-- Anti-clipping: `arena_y` menginterpolasi Y sepanjang ruas
-  spawnA→spawnB (proyeksi XZ, t diclamp 0..1).
+- Nav arena CS (bukan nav Bermuda): `arena_y` menginterpolasi Y
+  sepanjang ruas spawnA→spawnB (proyeksi XZ, t diclamp 0..1).
   `brGroundY`/`brGroundYFrom` CS mengembalikan Y arena;
-  `brTraceWalkExceptWall` hybrid (XZ + ok dari fungsi asli, Y
-  arena); `brEjectFromCollider` CS no-op posisi; waypoint hasil
-  `brFindPath` ditulis ulang Y-nya ke Y arena. Di luar CS semua
-  intercept ini mendelegasikan ke cave training (bila ada) atau
-  fungsi asli.
+  `brTraceWalkExceptWall` CS mengembalikan tujuan XZ + Y arena +
+  ok=1 tanpa trace Bermuda (hybrid lama mengambil XZ+ok dari
+  navgrid/collider Bermuda: kotak spawn CS tidak walkable di data
+  itu, ok=0 terus, locomotion menolak gerak, bot diam di kotak
+  spawn); `brPointBlockedExceptWall`/`brWalkSegmentBlocked`/
+  `brSegmentBlocked` (LOS)/`brFindCoverPoint` CS mengembalikan
+  false; `brFindPath` CS mengembalikan path kosong (steer langsung
+  ke goal arena/combat); `brEjectFromCollider` CS no-op posisi.
+  `brWallBetween` sengaja tetap asli agar gloo wall match tetap
+  menghalangi. Konsekuensi jujur: bot CS bisa menembak/berjalan
+  menembus dinding arena klien yang tidak ada di data server.
+  Di luar CS semua intercept ini mendelegasikan ke cave training
+  (bila ada) atau fungsi asli.
+- Emote CS awal fight: bot dengan `(idx+ronde)%3==0` mengirim
+  cmd 369 (payload sama emote manusia), ID bergilir
+  `(idx+ronde)%5`, di semua ronde sebelum rush. Belum uji
+  perangkat.
 - Bot fallback lama (`spawnFallbackBot`) ditekan bila bot CS aktif;
   bila spawn CS gagal/kosong, fallback asli tetap boleh jalan.
 - `stepBRBots` + `relayBRBots` hanya berjalan selama phase fight CS
@@ -117,19 +130,21 @@ idempoten (output sama dengan input).
 
 ## Mekanisme patch
 
-- 35 situs patch 4-byte (gerbang spawn/step/relay/join/equip, phase
+- 43 situs patch 4-byte (gerbang spawn/step/relay/join/equip, phase
   lokal, cap/target spawn, spawn di setup, tekan fallback, reset
   antar-ronde, retire termasuk target bebas `MATCH_BOT`, bind PRI
   admitFirst, gerbang friendly-fire `applyDamage`, spectator
   `spectateFor`, intercept nav `brGroundY`/`brGroundYFrom`/
-  `brTraceWalkExceptWall`/`brEjectFromCollider`/`brFindPath`).
-  Empat situs nav pertama juga situs training: pada varian
-  training+CS situs itu dialihkan ke cave CS yang mendelegasikan
-  match non-CS ke label nav cave training.
+  `brPointBlockedExceptWall`/`brSegmentBlocked`/
+  `brWalkSegmentBlocked`/`brTraceWalkExceptWall`/
+  `brEjectFromCollider`/`brFindPath`/`brFindCoverPoint`).
+  Delapan situs nav juga situs training: pada varian training+CS
+  situs itu dialihkan ke cave CS yang mendelegasikan match non-CS
+  ke label nav cave training.
 - Cave kode di VA `0x592600` (file offset `0x582600`), sesudah cave
   training di `0x590600`; segmen LOAD R E diperluas
-  `filesz/memsz` menjadi `0x584600`. Ukuran cave: 7416 byte (CS saja),
-  7336 byte (training+CS), cadangan region `0x2000`.
+  `filesz/memsz` menjadi `0x584600`. Ukuran cave: 8064 byte (CS
+  saja), 7960 byte (training+CS), cadangan region `0x2000`.
 
 ## Batas jujur / belum terbukti
 
@@ -241,3 +256,26 @@ final gabungan `integration-work/final.so` SHA-256
 30262ef2d5979a68817951d9523d7d5151f4ba7226f98eec2ec77ffb8a814045,
 dan `MatchServerPatches.java` (107 entri) terverifikasi apply
 byte-identik + idempotent. Belum uji perangkat.
+
+Perbaikan bot CS diam di kotak spawn (18 Des 2026): fase buy(3)->
+fight(4) dan gerbang run/step/relay terbukti sehat dari disassembly
+(`advancePhase`/`enterPrepare`/`startBuyPhase`/`startFight`), jadi
+akar diam bukan fase/timer. Dua akar statis diperbaiki: (1) nav CS
+masih memakai data Bermuda (trace hybrid ok dari Bermuda + helper
+point/segment/walk-segment/cover tidak diintercept + waypoint
+Bermuda), kini nav arena penuh seperti di atas; (2) difficulty -1
+(Diam training) mematikan step CS, kini gerbang step CS selalu
+aktif. Ditambah emote awal fight di cave CS dan jump rush CS di
+patch behavior. Bukti: rantai dari binary asli
+training->CS (43 situs, cave 7960 byte) SHA-256
+86f6577fc0969365c4a1d6533a378cea6fd60c9d4f3adc5ba6f051fa61dac5ac,
+CS saja SHA-256
+a55036b8290b11e65e2d3067315c1f2527c8baebe7316064502f661255fe16e3,
+training->CS->behavior SHA-256
+a67d274305475b4e8e71b8d0ea45b293a1f170c7781b32756c97390b2e9e91e9
+(output `.chain-tmp/csfix-*.so`), idempotent kedua varian,
+diff training->training+CS hanya situs CS + cave CS + PHDR,
+situs portal training tidak berubah, flip 1 byte situs nav baru
+ditolak, `test_spawn_inside.py` lolos 12 arena. Berkas `.so` di
+direktori ini masih hasil lama. Belum uji perangkat: gerak/rush/
+tembak/loncat/emote bot CS di klien belum terbukti.

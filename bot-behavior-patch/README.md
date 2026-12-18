@@ -111,6 +111,12 @@ jalur morestack Go tidak masuk wrapper dua kali. Mekanik aman:
   kendaraan/physx; peluang per tick 3% rusher/freestyle, 1% lain
   (burst menembak ±0,6–1,1 dtk ⇒ kira-kira 30–49% / 11–20% per burst),
   cooldown 2,4–4,0 dtk sesudah mendarat.
+- Khusus CS (predikat sama patch CS: `MATCH_CS_BOT` + mode host 15
+  + flag training/social/BR/LoneWolf mati): bot yang sedang lari
+  rush (`moveFlag=2`, `curSpeed>1`) juga bisa loncat tanpa
+  menembak, peluang 2% rusher/freestyle, 1% lain per tick,
+  cooldown sama. BR/training tidak berubah. Cave versi sebelum
+  jump rush CS dikenali dan ditingkatkan.
 - State per bot dikemas di `jumpFrac` (+0x1b8, hanya dipakai drop
   pesawat; CS meresetnya tiap ronde, prepare-plane menimpanya):
   magic|cooldown|durasi|elapsed|baseY. Abort tanpa menggeser pos bila
@@ -136,7 +142,13 @@ ke semua session manusia, emote ID bergilir per `idx%5` dari ID item
 terbukti server Node: 909000002, 909000014, 909000063, 909000085,
 909000094. Frekuensi mengikuti timer asli: peluang 1/3 tiap 4,5–10,5
 detik per bot di waiting room BR. **ID valid di klien belum uji perangkat.**
-Emote dalam match/training/CS tidak ditambah.
+Emote CS ditambah di cave patch CS (awal fight), bukan di sini;
+emote match BR/training tidak ditambah.
+Perbaikan encoding emote (18 Des 2026): modulo `idx%5` lama memakai
+encoding sdiv/madd (bukan udiv/msub) dan ldr tabel tanpa skala x4,
+jadi indeks/ID emote lama salah baca di luar tabel. Kini udiv/msub
++ `ldr w10,[x12,x10,lsl #2]`; cave lama tetap dikenali untuk
+ditingkatkan.
 
 ## Skill/gloo/medkit (sudah ada, tidak dipatch)
 
@@ -187,3 +199,11 @@ idempotent secara internal sebelum menulis output.
 v2.6.0: frame emote 0x80 (payload sp+0x48, m sp+0x58) dan jump
 wrapper slot +0x50/frame 0xf0 (stpd/ldpd 0xa0/0xb0). Cave lama
 dikenali terpisah (build_cave(legacy=True)) dan ditingkatkan.
+
+Jump rush CS + perbaikan encoding emote (18 Des 2026): cave 1656
+byte; rantai asli->training->CS->behavior SHA-256
+a67d274305475b4e8e71b8d0ea45b293a1f170c7781b32756c97390b2e9e91e9
+(output `../.chain-tmp/csfix-training-cs-behavior.so`), idempotent,
+upgrade dari cave sebelum jump-rush identik dengan hasil baru,
+disassembly emote + `jw_cs_rush` terverifikasi (udiv/msub, ldr
+lsl #2, predikat CS, moveFlag/curSpeed). Belum uji perangkat.

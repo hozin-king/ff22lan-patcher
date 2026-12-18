@@ -619,9 +619,29 @@ def build_cave():
     a.label('spawn_next')
     a.ldrx(3, SP, 0x48)
     a.ldrx(1, SP, 0x50)
-    a.addiw(16, 1, 20)                    # team unik 20+i (musuh manusia)
+    a.addiw(16, 1, 20)                    # team unik 20+i (internal AI)
     a.strb(16, 3, 0x5)                    # bot.team
-    a.strb(16, 3, 0xbc)                   # pl.TeamIdx
+    # Identitas eksternal harus domain faksi Training (1/2), bukan
+    # 20+i: pl.TeamIdx adalah slot dalam team (0), byte team join
+    # pl+0x8 (bot+0x23) = faksi lawan manusia pertama. Nilai lama
+    # (PRI 19+i, join 15+i, slot 20+i) membuat klien menandai bot
+    # sebagai teman/default di minimap.
+    a.strb(31, 3, 0xbc)                   # pl.TeamIdx = slot 0
+    a.ldrx(16, SP, 0x58)                  # m
+    a.ldrx(17, 16, 0x10)                  # sessions len
+    a.cbz(17, 'spawn_faction_fb')
+    a.ldrx(16, 16, 0x8)                   # sessions ptr
+    a.cbz(16, 'spawn_faction_fb')
+    a.ldrx(16, 16, 0)                     # session manusia pertama
+    a.cbz(16, 'spawn_faction_fb')
+    a.ldrb(17, 16, 0x190)                 # PRI faksi manusia (0/1)
+    a.tbz(17, 0, 'spawn_faction_fb')      # manusia faksi 1 -> bot 2
+    a.movw(17, 1)
+    a.b('spawn_faction_store')
+    a.label('spawn_faction_fb')
+    a.movw(17, 2)
+    a.label('spawn_faction_store')
+    a.strb(17, 3, 0x23)                   # pl team join = faksi lawan
     a.strb(31, 3, 0x1a8)                  # physx=0
     # kosongkan goal warisan spawn BR (zone 0x208, roam 0x2e8, nav
     # 0x300) agar route pertama dipilih dari wilayah bot ini sendiri
@@ -803,6 +823,30 @@ def build_cave():
     a.unframe(0x90)
     a.b(0x52d414)
 
+    # --- pri_faction: hook ldrb w7,[x6,#5] di brBotPRIEntity ---
+    # x5=Match, x6=bot, hasil w7 (lalu sub w7,w7,#1 asli). Training:
+    # w7 = faksi lawan manusia pertama (1/2) agar PRI bot 0/1 sah;
+    # non-Training perilaku asli (team BR). Leaf, x16/x17 scratch.
+    a.label('pri_faction')
+    a.ldrb(16, 5, 0x410)
+    a.tbz(16, 0, 'pri_faction_orig')
+    a.ldrx(16, 5, 0x10)                   # sessions len
+    a.cbz(16, 'pri_faction_fb')
+    a.ldrx(16, 5, 0x8)                    # sessions ptr
+    a.cbz(16, 'pri_faction_fb')
+    a.ldrx(16, 16, 0)                     # session manusia pertama
+    a.cbz(16, 'pri_faction_fb')
+    a.ldrb(7, 16, 0x190)                  # PRI faksi manusia (0/1)
+    a.tbz(7, 0, 'pri_faction_fb')          # manusia faksi 1 -> bot 2
+    a.movw(7, 1)
+    a.b(0x501f84)
+    a.label('pri_faction_fb')
+    a.movw(7, 2)
+    a.b(0x501f84)
+    a.label('pri_faction_orig')
+    a.ldrb(7, 6, 0x5)
+    a.b(0x501f84)
+
     # --- konstanta double (selaras 8) ---
     while (a.pc - CAVE_VA) % 8:
         a.nop()
@@ -924,6 +968,23 @@ def sites(labels):
         # ke pengiriman daftar; cmd 334 enter=0 (keluar shop) tetap
         # ditolak guard sebelumnya, enter=1 tetap terkirim.
         0x52e350: ('80000036', branch_word(0x52e350, 0x52e360)),
+        # portal arena Training: handleTrainingIntoPortal menolak
+        # portal 1/1001/1006 ("social portal disabled", log saja) dan
+        # portal tak dikenal ("unknown portal", log saja), dest zona 1
+        # diblokir di handler dan teleportTraining -- pemain terjebak
+        # di area sosial dan tidak bisa masuk arena pertempuran.
+        # Perbaikan: semua ID portal masuk lookup; ID 2/3 dan portal
+        # terdaftar di trainingPortals berperilaku asli; ID sosial/
+        # tak dikenal jatuh ke tujuan portal 2 (battleZoneSpawns,
+        # zona 2); blokir zona 1 dicabut.
+        0x531ce0: ('a0000054', 0xD503201F),   # b.eq social -> nop
+        0x531ce8: ('60000054', 0xD503201F),   # b.eq social -> nop
+        0x531cf0: ('01050054', branch_word(0x531cf0, 0x531d90)),
+        0x531e50: ('c1140054', branch_word(0x531e50, 0x531e08)),
+        0x531ee0: ('400b0054', 0xD503201F),   # zona 1 blocked -> nop
+        0x532668: ('c00e0054', 0xD503201F),   # teleport zona 1 -> nop
+        # penanda teman Training: PRI bot faksi lawan (lihat pri_faction)
+        0x501f80: ('c7144039', b(0x501f80, 'pri_faction')),
         0x4efd24: ('238041fd', b(0x4efd24, 'path_goal')),
         # nav entry (ldr x16,[x28,#0x10])
         0x4fceb0: ('900b40f9', b(0x4fceb0, 'nav_segment_blocked')),

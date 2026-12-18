@@ -4,7 +4,8 @@
 Patch libmatchserver.so (Go arm64, simbol utuh). Semua situs diverifikasi
 byte aslinya; binary tidak cocok / terpatch sebagian ditolak. Idempotent:
 menjalankan pada hasil sendiri menghasilkan byte identik. Hasil versi
-lama (emote saja, style lama, camp 20) diterima dan ditingkatkan.
+lama (emote saja, style lama, camp 20, dan cave sebelum jump rush CS)
+diterima dan ditingkatkan.
 
 Isi:
 - Kendaraan lebih sering dipakai (ambang/radius/jarak masuk/HP).
@@ -22,6 +23,11 @@ Isi:
   physx tetap 0. Trigger: sedang menembak target, bukan jongkok/
   kendaraan; peluang per tick 3% rusher/freestyle, 1% lain (per burst
   ~0,6-1,1 dtk setara kira-kira 30-49% / 11-20%), cooldown 2,4-4,0 dtk.
+  Khusus CS (MATCH_CS_BOT + mode host 15 + flag training/social/BR/
+  LoneWolf mati): bot yang sedang lari rush (moveFlag=2, curSpeed>1)
+  juga bisa loncat tanpa menembak, peluang 2% rusher/freestyle,
+  1% lain per tick, cooldown sama — seperti player asli yang loncat
+  sambil rush. BR/training tidak berubah.
   State per bot dikemas di jumpFrac (hanya dipakai drop pesawat; CS
   meresetnya tiap ronde, prepare plane menimpanya). Abort aman bila
   physx/kendaraan berubah atau pos.y berpindah eksternal (respawn/
@@ -51,6 +57,7 @@ NEW_FILESZ = 0x585000
 SEND_VAR_ALL = 0x51DC90
 RAND_INTN = 0x1B2A10
 LOCOMOTION = 0x4F3520
+CFG_CS_BOT = 0x1195FB8            # csBot (byte), sama seperti patch CS
 EMOTE_HOOK_VA = 0x4F5DD4          # orr x4,xzr,#1 (awal fake-fire waiting)
 EMOTE_HOOK_ORIG = 0xB24003E4
 EMOTE_RETURN_VA = 0x4F5E28        # sesudah cabang fake-fire
@@ -259,7 +266,7 @@ class Asm:
         return bytes(out)
 
 
-def build_cave(legacy=False):
+def build_cave(legacy=False, cs_jump=True, emote_mod_fix=True):
     """Cave emote waiting room + wrapper jump shot.
 
     Emote: masuk via b dari 0x4f5dd4 (cabang waitingEmoteAt, peluang 1/3
@@ -278,6 +285,8 @@ def build_cave(legacy=False):
     baseYq = round(baseY*20) bertanda. offset(t)=amp*4*u*(1-u),
     u=elapsed/dur, amp=0,9+(dur-550)*0,002 (0,9-1,3 m, dur 550-750 ms).
     """
+    cs_jump = cs_jump and not legacy   # cave legacy harus persis lama
+    emote_mod_fix = emote_mod_fix and not legacy
     a = Asm(CAVE_VA)
     SP = 31
 
@@ -295,12 +304,24 @@ def build_cave(legacy=False):
     a.strw(10, SP, PAYLOAD)       # payload[0:4]
     a.ldrx(10, 8, 0x10)           # idx
     a.movx(11, len(EMOTE_IDS))
-    a.emit(0x9AC00C00 | (11 << 16) | (10 << 5) | 12)   # udiv x12,x10,x11
-    a.emit(0x9B000000 | (12 << 16) | (10 << 10) | (11 << 5) | 10)  # msub
+    if emote_mod_fix:
+        # Encoding lama salah: 0x9ac00c00/0x9b000000 adalah
+        # sdiv/madd, bukan udiv/msub, jadi indeks tabel emote
+        # lama = idx+5*(idx/5), membaca di luar tabel ID.
+        a.udivx(12, 10, 11)
+        a.msubx(10, 12, 11, 10)   # idx % 5
+    else:
+        a.emit(0x9AC00C00 | (11 << 16) | (10 << 5) | 12)
+        a.emit(0x9B000000 | (12 << 16) | (10 << 10) | (11 << 5) | 10)
     a.adrp(12, CAVE_VA)           # tabel di halaman cave yang sama
     # add x12,x12,#(emote_ids & 0xfff) — offset tetap layout lama
     a.fix('addlabel', 'emote_ids', 12)
-    a.emit(0xB8604000 | (10 << 16) | (12 << 5) | 10)   # ldr w10,[x12,x10,lsl #2]
+    if emote_mod_fix:
+        # Encoding lama 0xb8604000 bukan ldr register-offset
+        # berskala; yang benar 0xb8607800 (lsl #2).
+        a.emit(0xB8607800 | (10 << 16) | (12 << 5) | 10)
+    else:
+        a.emit(0xB8604000 | (10 << 16) | (12 << 5) | 10)
     a.strw(10, SP, PAYLOAD + 4)   # payload[4:8] emoteID
     a.strh(31, SP, PAYLOAD + 8)   # payload[8:10] EffIdx=0 IsLooping=0
     a.ldrx(0, SP, M_SLOT)         # m
@@ -542,12 +563,13 @@ def build_cave(legacy=False):
     a.strx(31, SP, COOL)
     a.ldrx(17, SP, BOT)
     a.ldrb(16, 17, 0x4E8)                                # firing
-    a.cbz(16, 'jw_ret')
+    a.cbz(16, 'jw_cs_rush' if cs_jump else 'jw_ret')
     a.ldrw(16, 17, 0x418)                                # targetEnt
     a.cbz(16, 'jw_ret')
     a.ldrb(16, 17, 0x1A9)                                # moveFlag
     a.cmpiw(16, 1)
     a.bcond(EQ, 'jw_ret')                                # jongkok: jangan
+    a.label('jw_pchance')
     a.movx(16, 10)                                       # peluang 1%/tick
     a.ldrx(9, 17, 0x2C0)                                 # arch
     a.cbz(9, 'jw_p30')
@@ -572,6 +594,56 @@ def build_cave(legacy=False):
     calc_offset()
     apply_offset()
     a.b('jw_ret')
+    if cs_jump:
+        # --- CS rush: loncat sambil lari tanpa menembak ---
+        # Hanya match CS (predikat sama patch CS), moveFlag=2 (lari),
+        # curSpeed>1. Peluang 2% rusher/freestyle, 1% lain per tick.
+        a.label('jw_cs_rush')
+        a.ldrx(17, SP, BOT)
+        a.ldrb(16, 17, 0x1A9)                            # moveFlag
+        a.cmpiw(16, 2)
+        a.bcond(NE, 'jw_ret')                            # bukan lari
+        a.ldrd(0, 17, 0x1B0)                             # curSpeed
+        a.ldrdlit(1, 'const_1')
+        a.fcmp(0, 1)
+        a.bcond(LS, 'jw_ret')                            # kecepatan <=1
+        a.adrp(16, CFG_CS_BOT)
+        a.ldrb(16, 16, CFG_CS_BOT & 0xFFF)
+        a.cbz(16, 'jw_ret')                              # MATCH_CS_BOT mati
+        a.ldrx(17, SP, M)
+        for off in (0x410, 0x420, 0x421, 0x422):
+            a.ldrb(16, 17, off)
+            a.cbnz(16, 'jw_ret')                         # training/social/BR/LW
+        a.ldrx(16, 17, 0)                                # host session
+        a.cbz(16, 'jw_ret')
+        a.ldrw(16, 16, 0xF4)                             # host game_mode
+        a.cmpiw(16, 15)
+        a.bcond(NE, 'jw_ret')
+        a.movx(16, 10)                                   # peluang 1%/tick
+        a.ldrx(17, SP, BOT)
+        a.ldrx(9, 17, 0x2C0)                             # arch
+        a.cbz(9, 'jw_cs_p20')
+        a.ldrb(9, 17, 0x2C9)                             # freestyle
+        a.cbz(9, 'jw_cs_roll')
+        a.label('jw_cs_p20')
+        a.movx(16, 20)                                   # rusher/freestyle 2%
+        a.label('jw_cs_roll')
+        a.strx(16, SP, P)
+        a.movx(0, 1000)
+        a.bl(RAND_INTN)
+        a.ldrx(17, SP, P)
+        a.cmpr(0, 17)
+        a.bcond(GE, 'jw_ret')
+        a.movx(0, 201)
+        a.bl(RAND_INTN)
+        a.addi(16, 0, 550)                               # dur 550-750 ms
+        a.strx(16, SP, DUR)
+        a.ldrx(16, SP, DTMS)
+        a.strx(16, SP, ELAP)
+        save_baseq()
+        calc_offset()
+        apply_offset()
+        a.b('jw_ret')
     a.label('jw_cooling')
     a.strx(16, SP, COOL)
     a.label('jw_ret')
@@ -626,16 +698,21 @@ def patch(data):
     elif not any(region):
         pass  # cave kosong: binary asli/training/CS
     else:
-        # Cave lama dikenali TERPISAH (frame emote/jump lama): hasil
-        # penuh versi lama, atau emote+ID saja di awal sisanya nol.
-        # Keduanya ditingkatkan ke cave baru; selain itu ditolak.
+        # Cave lama dikenali TERPISAH: hasil penuh sebelum jump rush
+        # CS, hasil penuh frame emote/jump lama, atau emote+ID saja
+        # di awal sisanya nol. Semuanya ditingkatkan ke cave baru;
+        # selain itu ditolak.
+        prev_cave, _prev_labels = build_cave(cs_jump=False,
+                                             emote_mod_fix=False)
+        prev_full = (region[:len(prev_cave)] == prev_cave
+                     and not any(region[len(prev_cave):]))
         legacy_cave, legacy_labels = build_cave(legacy=True)
         old_len = legacy_labels['jump_wrap'] - CAVE_VA
         legacy_full = (region[:len(legacy_cave)] == legacy_cave
                        and not any(region[len(legacy_cave):]))
         legacy_emote = (region[:old_len] == legacy_cave[:old_len]
                         and not any(region[old_len:]))
-        if not (legacy_full or legacy_emote):
+        if not (prev_full or legacy_full or legacy_emote):
             raise SystemExit('cave perilaku tidak cocok (terpatch sebagian?)')
 
     sites = list(WORD_PATCHES)

@@ -32,13 +32,28 @@ Patch libmatchserver.so (Go arm64, simbol utuh) secara per-gerbang:
   ordinal di dalam tim (0..3), bukan faction.
 * antar-ronde/awal fight: PlayerJoin -> bindPRIs ulang semua sesi
   unik -> PRI -> equip, dalam urutan itu.
-* anti-clipping arena: Y diinterpolasi sepanjang spawnA->spawnB
-  (arena_y). brGroundY/brGroundYFrom mengembalikan Y arena;
-  brTraceWalkExceptWall hybrid (XZ+ok dari fungsi asli, Y arena);
-  brEjectFromCollider no-op posisi di CS; waypoint brFindPath
-  ditulis ulang Y-nya ke Y arena. place_bot formasi lebih kecil,
-  Y arena, field path direset. nav goal per-faction di t=0.58
-  menuju spawn lawan dengan sebaran lateral tegak lurus.
+* nav arena CS (bukan nav Bermuda): Y diinterpolasi sepanjang
+  spawnA->spawnB (arena_y). brGroundY/brGroundYFrom mengembalikan
+  Y arena; brTraceWalkExceptWall CS mengembalikan tujuan XZ +
+  Y arena + ok=1 tanpa memanggil trace Bermuda (hybrid lama
+  mengambil XZ+ok dari navgrid/collider Bermuda: kotak spawn CS
+  tidak walkable di data itu, ok=0 terus, locomotion menolak
+  gerak dan bot diam di kotak spawn). Helper nav lain yang dulu
+  tidak diintercept CS kini juga berbasis arena: brPointBlocked
+  ExceptWall / brWalkSegmentBlocked / brSegmentBlocked (LOS) /
+  brFindCoverPoint mengembalikan false di CS, brFindPath
+  mengembalikan path kosong (steer langsung ke goal arena/
+  combat, bukan waypoint Bermuda), brEjectFromCollider no-op
+  posisi. brWallBetween sengaja tetap asli agar gloo wall match
+  tetap menghalangi. Konsekuensi jujur: bot CS bisa menembak/
+  berjalan menembus dinding arena klien yang tidak ada di data
+  server; itu lebih baik daripada diam, dan goal tetap di
+  koridor arena. place_bot formasi lebih kecil, Y arena, field
+  path direset. nav goal per-faction di t=0.58 menuju spawn
+  lawan dengan sebaran lateral tegak lurus.
+* emote CS awal fight: sebagian bot (idx+ronde)%3==0 mengirim
+  cmd 369 payload sama seperti emote manusia/behavior, ID
+  bergilir (idx+ronde)%5. Belum uji perangkat.
 * friendly-fire mati di CS: applyDamage menolak damage antar ent
   se-faction (penyerang != korban, faction byte ent sama & nonzero).
 * spawn di dalam kotak merah: spawnA/spawnB adalah titik fence
@@ -68,8 +83,9 @@ Binary sebagian terpatch / tidak cocok ditolak.
 
 Env runtime: MATCH_CS_BOT=1 wajib. MATCH_BOT tidak wajib untuk CS
 (target spawn CS dipaksa lokal), tetapi tetap dipakai BR seperti biasa.
-MATCH_BR_BOT_DIFFICULTY=-1 membuat bot CS diam (step dimatikan,
-relay tetap jalan); 0/1/2 mengikuti kesulitan AI BR.
+MATCH_BR_BOT_DIFFICULTY=-1 (Diam, pilihan UI training) TIDAK lagi
+mematikan bot CS: gerbang step CS selalu aktif, difficulty hanya
+mengatur kualitas AI BR (reaksi/akurasi), bukan gerak CS.
 
 Pemakaian: patch_cs_bots.py <input.so> <output.so>
 """
@@ -83,7 +99,7 @@ CAVE_SIZE = 0x2000
 TRAIN_CAVE_OFF = 0x580600
 TRAIN_CAVE_SIZE = 0x2000
 TRAIN_CAVE_SHA256 = (
-    'c22d04cc54123740ae923146191e2a2caffc9c6dbba3e707e185218b30baf843')
+    '833fec2bdcedfc05818fc4ffa037791e3b45d008b4a4ff7fc9014b0b448147d6')
 ZERO_SHA256 = (
     '9f1dcbc35c350d6027f98be0f5c8b43b42ca52b7604459c0c42be3aa88913d47')
 PHDR3_OFF = 0xe8
@@ -122,6 +138,8 @@ TRAIN_LABEL = dict(
     # Label nav training (target cabang TRAIN_SITES di bawah):
     nav_ground_y=0x5909d4, nav_ground_y_from=0x590a00,
     nav_trace_walk=0x590a2c, nav_eject=0x590ab4,
+    nav_point_blocked=0x59096c, nav_segment_blocked=0x590930,
+    nav_walk_blocked=0x590944, nav_cover=0x5909bc,
 )
 
 # Situs patch training: VA -> (byte asli hex, kata hasil training).
@@ -143,8 +161,13 @@ TRAIN_SITES = {
     0x51cb8c: ('02845039', 0x1401ceb1), 0x51cba8: ('02a45039', 0x1401ced6),
     0x51d74c: ('01845039', 0x1401cbb5), 0x522494: ('02845039', 0x1401b873),
     0x52e350: ('80000036', 0x14000004),  # shop rack cmd466 enter=1
+    # portal arena Training (sosial/tak dikenal -> battle, zona1 bebas)
+    0x531ce0: ('a0000054', 0xD503201F), 0x531ce8: ('60000054', 0xD503201F),
+    0x531cf0: ('01050054', 0x14000028), 0x531e50: ('c1140054', 0x17FFFFEE),
+    0x531ee0: ('400b0054', 0xD503201F), 0x532668: ('c00e0054', 0xD503201F),
+    0x501f80: ('c7144039', 0x14023C77),  # PRI faksi lawan Training
     0x5224b0: ('02a45039', 0x1401b89a), 0x52d018: ('a60300b4', 0xb4000106),
-    0x52d01c: ('870300b4', 0xb40000e7), 0x52d498: ('e7fbffb4', 0xb431d227),
+    0x52d01c: ('870300b4', 0xb40000e7), 0x52d498: ('e7fbffb4', 0xb431d3c7),
 }
 SHARED_SITES = {
     0x4eb8b0, 0x4eb8d4, 0x4ec600, 0x4ec810, 0x4f0180, 0x4f04e0,
@@ -153,6 +176,7 @@ SHARED_SITES = {
     # Situs nav yang kini juga diintercept CS (delegasi training
     # dipertahankan untuk match non-CS):
     0x4fc610, 0x4fc690, 0x4fd960, 0x4fde60,
+    0x4fc710, 0x4fceb0, 0x4fd300, 0x4fefb0,
 }
 
 
@@ -241,6 +265,7 @@ class Asm:
     def cbz(self, rt, t): self.fix('cbz', t, rt)
     def cbnz(self, rt, t): self.fix('cbnz', t, rt)
     def ldrdlit(self, rt, t): self.fix('ldrdlit', t, rt)
+    def adr(self, rd, t): self.fix('adr', t, rd)
 
     def frame(self, size):
         self.subi(31, 31, size)
@@ -284,6 +309,10 @@ class Asm:
             elif kind == 'ldrdlit':
                 assert off % 4 == 0 and -(1 << 20) <= off < (1 << 20)
                 word = 0x5C000000 | (((off >> 2) & 0x7FFFF) << 5) | extra
+            elif kind == 'adr':
+                assert -(1 << 20) <= off < (1 << 20)
+                word = 0x10000000 | ((off & 3) << 29) \
+                    | (((off >> 2) & 0x7FFFF) << 5) | extra
             else:
                 raise AssertionError(kind)
             out += struct.pack('<I', word)
@@ -349,17 +378,14 @@ def build_cave(has_training):
     gate('gate_joins', 2, 0x4ec604, 'gate_joins')
     gate('gate_equips', 3, 0x4ec814, 'gate_equips')
 
-    # ---------- step gate: CS + difficulty>=0 ----------
+    # ---------- step gate: CS selalu aktif ----------
+    # Difficulty -1 adalah pilihan Diam untuk training; dulu ia juga
+    # mematikan step CS (relay tetap jalan, bot diam di kotak spawn
+    # persis gejala yang dilaporkan). CS harus bergerak seperti
+    # player, jadi gerbang step CS tidak lagi membaca difficulty.
     a.label('gate_step')
     is_cs(0, uniq('gate_step'))
     a.tbz(16, 0, 'gate_step_other')
-    a.adrp(17, CFG_DIFFICULTY)
-    a.ldrx(17, 17, CFG_DIFFICULTY & 0xFFF)
-    a.cmpi(17, 0)
-    a.bcond(GE, 'gate_step_yes')
-    a.movrw(6, 31)
-    a.b(0x4f4b60)
-    a.label('gate_step_yes')
     a.movw(6, 1)
     a.b(0x4f4b60)
     a.label('gate_step_other')
@@ -488,34 +514,61 @@ def build_cave(has_training):
     ground_entry('ground_y', 0x4fc610, 'nav_ground_y')
     ground_entry('ground_y_from', 0x4fc690, 'nav_ground_y_from')
 
-    # brTraceWalkExceptWall(m, from, toX, toZ, waiting, wallID)
-    #   -> (x, y, z, ok): hybrid CS = XZ+ok dari fungsi asli
-    #   (kolisi dinding tetap berlaku), Y diganti Y arena.
+    # brTraceWalkExceptWall(m, waiting, wallID, from d0..d2,
+    #   toX d3, toZ d4) -> (x, y, z, ok d0..d2/x0).
+    # CS: tujuan XZ + Y arena + ok=1, TANPA trace Bermuda. Hybrid
+    # lama memanggil badan asli dan hanya mengganti Y: ok/XZ tetap
+    # dari brWalkSurface+brPointBlockedExceptWall+brWalkSegment
+    # Blocked atas navgrid/collider Bermuda. Kotak spawn CS tidak
+    # walkable di data itu (fence/props arena tidak ada di server,
+    # Y fence beda dari permukaan Bermuda), ok=0 terus, dan
+    # moveBRBotOnGround/brSlideMove menolak semua langkah ->
+    # bot diam di kotak spawn. arena_y hanya mengotori d2..d7,
+    # jadi toX/toZ di d3/d4 selamat melewati call.
     a.label('trace_walk')
     is_cs(0, uniq('trace_walk'))
     a.tbz(16, 0, 'trace_walk_other')
-    a.frame(0x60)
-    a.strx(0, SP, 0x48)                   # m
-    a.emit(0xF9400B90)                    # stack check asli
-    a.bl(0x4fd964)                        # badan asli (lewati entry)
-    a.strx(0, SP, 0x40)                   # ok
-    a.strd(0, SP, 0x30)                   # x hasil
-    a.strd(2, SP, 0x38)                   # z hasil
-    a.ldrx(0, SP, 0x48)
-    a.ldrd(1, SP, 0x38)
-    a.ldrd(0, SP, 0x30)
-    a.bl('arena_y')
+    a.frame(0x80)  # audit morestack: x29/x30 di sp+0x70, di atas spill
+    a.fmovd(0, 3)                         # toX
+    a.fmovd(1, 4)                         # toZ
+    a.bl('arena_y')                       # x0=m sudah pas
     a.fmovd(1, 0)                         # y arena
-    a.ldrd(0, SP, 0x30)
-    a.ldrd(2, SP, 0x38)
-    a.ldrx(0, SP, 0x40)                   # ok (sesudah d0 dimuat)
-    a.unframe(0x60)
+    a.fmovd(0, 3)                         # x tujuan
+    a.fmovd(2, 4)                         # z tujuan
+    a.movx(0, 1)                          # ok=true
+    a.unframe(0x80)
     a.ret()
     a.label('trace_walk_other')
     def trace_orig():
         a.emit(0xF9400B90)
         a.b(0x4fd964)
     delegate_or_original('nav_trace_walk', trace_orig)
+
+    # Helper nav/LOS lain yang dulu tidak diintercept CS sehingga
+    # tetap membaca navgrid/collider Bermuda battle (CS bukan BR,
+    # jadi bukan waiting surface, tetapi tetap data Bermuda):
+    # brPointBlockedExceptWall, brWalkSegmentBlocked,
+    # brSegmentBlocked (LOS target/tembak), brFindCoverPoint
+    # (ok=false, posisi pemanggil tetap). CS: false. Non-CS:
+    # delegasi cave training bila ada, selain itu badan asli.
+    # brWallBetween (0x4fd520) sengaja TIDAK diintercept: ia
+    # mengecek wall/gloo slice match, jadi gloo tetap menghalangi.
+    def nav_false(name, entry, train_name):
+        a.label(name)
+        is_cs(0, uniq(name))
+        a.tbnz(16, 0, name + '_cs')
+        def orig():
+            a.emit(0xF9400B90)            # ldr x16,[x28,#0x10] asli
+            a.b(entry + 4)
+        delegate_or_original(train_name, orig)
+        a.label(name + '_cs')
+        a.movr(0, 31)                     # false / ok=false
+        a.ret()
+
+    nav_false('point_blocked', 0x4fc710, 'nav_point_blocked')
+    nav_false('segment_blocked', 0x4fceb0, 'nav_segment_blocked')
+    nav_false('walk_blocked', 0x4fd300, 'nav_walk_blocked')
+    nav_false('find_cover', 0x4fefb0, 'nav_cover')
 
     # brEjectFromCollider(m, pos, waiting) -> pos: CS no-op posisi
     # (eject Bermuda menggeser bot keluar collider arena CS).
@@ -529,45 +582,18 @@ def build_cave(has_training):
         a.b(0x4fde64)
     delegate_or_original('nav_eject', eject_orig)
 
-    # brFindPath(m, from, to, waiting) -> []vec3: CS menjalankan
-    # fungsi asli lalu menulis ulang Y tiap waypoint ke Y arena.
-    # frame 0x70: 58=m 50=ptr 48=len 40=cap 38=i
+    # brFindPath(m, waiting, from d0..d2, to d3..d5) -> []vec3
+    # (x0=ptr, x1=len, x2=cap). CS: path kosong. Waypoint Bermuda
+    # lama menyesatkan bot keluar koridor arena; path kosong membuat
+    # steerAlongBotPath mengarah langsung ke goal arena/combat dan
+    # setBotPathGoal menyimpan len=0 dengan aman. Non-CS: badan asli
+    # (training tidak mengintercept entry ini).
     a.label('find_path')
     is_cs(0, uniq('find_path'))
     a.tbz(16, 0, 'find_path_orig')
-    a.frame(0x70)
-    a.strx(0, SP, 0x58)
-    a.emit(0xF9400B90)                    # stack check asli
-    a.bl(0x4fe414)                        # badan asli (lewati entry)
-    a.strx(0, SP, 0x50)
-    a.strx(1, SP, 0x48)
-    a.strx(2, SP, 0x40)
-    a.strx(31, SP, 0x38)                  # i = 0
-    a.label('find_path_loop')
-    a.ldrx(1, SP, 0x38)
-    a.ldrx(2, SP, 0x48)
-    a.cmpr(1, 2)
-    a.bcond(GE, 'find_path_done')
-    a.ldrx(2, SP, 0x50)                   # ptr
-    a.addshift(3, 1, 1, 1)                # i*3
-    a.addshift(3, 2, 3, 3)                # &waypoint[i] (24 byte)
-    a.strx(3, SP, 0x30)
-    a.ldrd(0, 3, 0)                       # x
-    a.ldrd(1, 3, 16)                      # z
-    a.ldrx(0, SP, 0x58)
-    # d0 tertimpa x0? tidak: d0 register FP terpisah dari x0.
-    a.bl('arena_y')
-    a.ldrx(3, SP, 0x30)
-    a.strd(0, 3, 8)                       # waypoint.y = Y arena
-    a.ldrx(1, SP, 0x38)
-    a.addi(1, 1, 1)
-    a.strx(1, SP, 0x38)
-    a.b('find_path_loop')
-    a.label('find_path_done')
-    a.ldrx(0, SP, 0x50)
-    a.ldrx(1, SP, 0x48)
-    a.ldrx(2, SP, 0x40)
-    a.unframe(0x70)
+    a.movr(0, 31)
+    a.movr(1, 31)
+    a.movr(2, 31)
     a.ret()
     a.label('find_path_orig')
     a.emit(0xF9400B90)
@@ -698,46 +724,46 @@ def build_cave(has_training):
     # ================= helper =================
     # set_hp_life(x0=m, w1=ent): life[ent]=0, hp[ent]=maxHP
     a.label('set_hp_life')
-    a.frame(0x40)
-    a.strx(0, SP, 0x28)
-    a.strw(1, SP, 0x24)
+    a.frame(0x50)  # audit morestack: ent 0x34 di atas spill 0x20
+    a.strx(0, SP, 0x38)
+    a.strw(1, SP, 0x34)
     a.adrp(0, TYPE_LIFE)
     a.addi(0, 0, TYPE_LIFE & 0xFFF)
-    a.ldrx(3, SP, 0x28)
+    a.ldrx(3, SP, 0x38)
     a.ldrx(1, 3, 0x3d0)
-    a.ldrw(2, SP, 0x24)
+    a.ldrw(2, SP, 0x34)
     a.bl(F['mapassign_fast32'])
     a.strb(31, 0, 0)
     a.adrp(0, TYPE_HP)
     a.addi(0, 0, TYPE_HP & 0xFFF)
-    a.ldrx(3, SP, 0x28)
+    a.ldrx(3, SP, 0x38)
     a.ldrx(1, 3, 0x298)
-    a.ldrw(2, SP, 0x24)
+    a.ldrw(2, SP, 0x34)
     a.bl(F['mapassign_fast32'])
-    a.ldrx(3, SP, 0x28)
+    a.ldrx(3, SP, 0x38)
     a.ldrh(16, 3, 0xc8)
     a.strh(16, 0, 0)
-    a.unframe(0x40)
+    a.unframe(0x50)
     a.ret()
 
     # delete_hp_life(x0=m, w1=ent)
     a.label('delete_hp_life')
-    a.frame(0x40)
-    a.strx(0, SP, 0x28)
-    a.strw(1, SP, 0x24)
+    a.frame(0x50)  # audit morestack: ent 0x34 di atas spill 0x20
+    a.strx(0, SP, 0x38)
+    a.strw(1, SP, 0x34)
     a.adrp(0, TYPE_HP)
     a.addi(0, 0, TYPE_HP & 0xFFF)
-    a.ldrx(3, SP, 0x28)
+    a.ldrx(3, SP, 0x38)
     a.ldrx(1, 3, 0x298)
-    a.ldrw(2, SP, 0x24)
+    a.ldrw(2, SP, 0x34)
     a.bl(F['mapdelete_fast32'])
     a.adrp(0, TYPE_LIFE)
     a.addi(0, 0, TYPE_LIFE & 0xFFF)
-    a.ldrx(3, SP, 0x28)
+    a.ldrx(3, SP, 0x38)
     a.ldrx(1, 3, 0x3d0)
-    a.ldrw(2, SP, 0x24)
+    a.ldrw(2, SP, 0x34)
     a.bl(F['mapdelete_fast32'])
-    a.unframe(0x40)
+    a.unframe(0x50)
     a.ret()
 
     # equip_bot(x0=m, x1=bot): senjata/armor/gloo manual, tanpa broadcast
@@ -770,15 +796,15 @@ def build_cave(has_training):
 
     # place_bot(x0=m, x1=bot, x2=ordinal tim): posisi formasi di spawn
     # arena tim bot, hadap spawn lawan, state gerak/target direset.
-    # frame 0xc0: a8=m a0=bot 98=ord 90=faction
-    #             78/80/88=base 60/68/70=target 48/50/58=face
+    # frame 0xd0: b8=m b0=bot a8=ord a0=faction
+    #             88/90/98=base 70/78/80=target 58/60/68=face 40/48=pos
     a.label('place_bot')
-    a.frame(0xc0)
-    a.strx(0, SP, 0xa8)
-    a.strx(1, SP, 0xa0)
-    a.strx(2, SP, 0x98)
+    a.frame(0xd0)  # audit morestack: lokal >=0x40 > spill faceToward 0x38
+    a.strx(0, SP, 0xb8)
+    a.strx(1, SP, 0xb0)
+    a.strx(2, SP, 0xa8)
     a.ldrb(16, 1, 5)
-    a.strx(16, SP, 0x90)
+    a.strx(16, SP, 0xa0)
     a.cmpiw(16, 1)
     a.bcond(EQ, 'place_f1')
     # csArena.spawnFor(teamIndex=faction-1): faction 1 -> spawnA
@@ -794,16 +820,16 @@ def build_cave(has_training):
     a.ldrd(0, 0, 0x148); a.ldrd(1, 0, 0x150); a.ldrd(2, 0, 0x158)
     a.ldrd(3, 0, 0x160); a.ldrd(4, 0, 0x168); a.ldrd(5, 0, 0x170)
     a.label('place_have')
-    a.strd(0, SP, 0x78); a.strd(1, SP, 0x80); a.strd(2, SP, 0x88)
-    a.strd(3, SP, 0x60); a.strd(4, SP, 0x68); a.strd(5, SP, 0x70)
+    a.strd(0, SP, 0x88); a.strd(1, SP, 0x90); a.strd(2, SP, 0x98)
+    a.strd(3, SP, 0x70); a.strd(4, SP, 0x78); a.strd(5, SP, 0x80)
     a.bl(F['faceToward'])                 # d0..d2 = arah hadap
-    a.strd(0, SP, 0x48); a.strd(1, SP, 0x50); a.strd(2, SP, 0x58)
+    a.strd(0, SP, 0x58); a.strd(1, SP, 0x60); a.strd(2, SP, 0x68)
     # formasi di dalam kotak merah: lateral = ordinal*0.9 - 1.35 ;
     # belakang fence = 1,1 m (ordinal 0/3) / 0,8 m (ordinal 1/2,
     # sedikit lebih depan agar tidak menumpuk manusia di tengah
     # yang 1,1 m di belakang fence). JANGAN 2,6-3,0 m: itu keluar
     # kotak spawn (terbukti di perangkat).
-    a.ldrx(16, SP, 0x98)
+    a.ldrx(16, SP, 0xa8)
     a.scvtf(6, 16)
     a.ldrdlit(7, 'const_lat_step')
     a.fmul(6, 6, 7)
@@ -818,36 +844,36 @@ def build_cave(has_training):
     a.ldrdlit(7, 'const_fwd')
     a.label('place_pos')                  # d7 = maju
     # pos.x = base.x - face.z*lateral + face.x*maju
-    a.ldrd(0, SP, 0x78)
-    a.ldrd(3, SP, 0x58)
+    a.ldrd(0, SP, 0x88)
+    a.ldrd(3, SP, 0x68)
     a.fmul(3, 3, 6)
     a.fsub(0, 0, 3)
-    a.ldrd(3, SP, 0x48)
+    a.ldrd(3, SP, 0x58)
     a.fmul(3, 3, 7)
     a.fadd(0, 0, 3)
     # pos.z = base.z + face.x*lateral + face.z*maju
-    a.ldrd(2, SP, 0x88)
-    a.ldrd(3, SP, 0x48)
+    a.ldrd(2, SP, 0x98)
+    a.ldrd(3, SP, 0x58)
     a.fmul(3, 3, 6)
     a.fadd(2, 2, 3)
-    a.ldrd(3, SP, 0x58)
+    a.ldrd(3, SP, 0x68)
     a.fmul(3, 3, 7)
     a.fadd(2, 2, 3)
     # pos.y = Y arena di XZ formasi (bukan base.y mentah)
-    a.strd(0, SP, 0x30)
-    a.strd(2, SP, 0x38)
-    a.ldrx(0, SP, 0xa8)
+    a.strd(0, SP, 0x40)
+    a.strd(2, SP, 0x48)
+    a.ldrx(0, SP, 0xb8)
     a.fmovd(1, 2)
-    a.ldrd(0, SP, 0x30)
+    a.ldrd(0, SP, 0x40)
     a.bl('arena_y')
     a.fmovd(1, 0)
-    a.ldrd(0, SP, 0x30)
-    a.ldrd(2, SP, 0x38)
-    a.ldrx(3, SP, 0xa0)                   # bot
+    a.ldrd(0, SP, 0x40)
+    a.ldrd(2, SP, 0x48)
+    a.ldrx(3, SP, 0xb0)                   # bot
     a.strd(0, 3, 0x130); a.strd(1, 3, 0x138); a.strd(2, 3, 0x140)
     a.strd(0, 3, 0xf8); a.strd(1, 3, 0x100); a.strd(2, 3, 0x108)
     a.strd(0, 3, 0x300); a.strd(1, 3, 0x308); a.strd(2, 3, 0x310)
-    a.ldrd(0, SP, 0x48); a.ldrd(1, SP, 0x50); a.ldrd(2, SP, 0x58)
+    a.ldrd(0, SP, 0x58); a.ldrd(1, SP, 0x60); a.ldrd(2, SP, 0x68)
     for off in (0x160, 0x190, 0x110):     # face, aimDir, pl.SpawnFace
         a.strd(0, 3, off); a.strd(1, 3, off + 8); a.strd(2, 3, off + 16)
     for off in (0x148, 0x150, 0x158,      # vel
@@ -869,13 +895,13 @@ def build_cave(has_training):
     a.strh(31, 3, 0x630)                  # weapon state
     a.movx(16, 30)
     a.strx(16, 3, 0x490)                  # mag
-    a.ldrx(0, SP, 0xa8)
+    a.ldrx(0, SP, 0xb8)
     a.ldrh(16, 0, 0xc8)
     a.strh(16, 3, 0x470)                  # lastHP
     # navGoal + zoneGoal awal = base + 0.58*(target-base), searah
     # nav_goal per-faction (base/target sudah per tim bot ini).
-    for i, (ob, ot) in enumerate(((0x78, 0x60), (0x80, 0x68),
-                                  (0x88, 0x70))):
+    for i, (ob, ot) in enumerate(((0x88, 0x70), (0x90, 0x78),
+                                  (0x98, 0x80))):
         a.ldrd(i, SP, ob)
         a.ldrd(4, SP, ot)
         a.fsub(4, 4, i)
@@ -884,48 +910,48 @@ def build_cave(has_training):
         a.fadd(i, i, 4)
         a.strd(i, 3, 0x2e8 + 8 * i)       # navGoal
         a.strd(i, 3, 0x208 + 8 * i)       # zoneGoal
-    a.unframe(0xc0)
+    a.unframe(0xd0)
     a.ret()
 
     # broadcast_revive(x0=m, x1=bot)
     a.label('broadcast_revive')
-    a.frame(0x60)
-    a.strx(0, SP, 0x48)
-    a.strx(1, SP, 0x40)
+    a.frame(0x80)  # audit morestack: lokal >=0x48 > spill sendVarAll 0x38
+    a.strx(0, SP, 0x68)
+    a.strx(1, SP, 0x60)
     a.ldrd(0, 1, 0x160); a.ldrd(1, 1, 0x168); a.ldrd(2, 1, 0x170)
     a.bl(F['yawByte'])
     a.movrw(1, 0)
-    a.ldrx(3, SP, 0x40)
+    a.ldrx(3, SP, 0x60)
     a.ldrd(0, 3, 0x130); a.ldrd(1, 3, 0x138); a.ldrd(2, 3, 0x140)
     a.ldrw(0, 3, 0)                       # ent (sesudah pos dimuat)
     # w1 yaw tertimpa d1? tidak: yaw di w1, d1 register FP terpisah,
     # tetapi argumen NotifyRevive: w0 ent, w1 yaw, d0..d2 pos.
     a.bl(F['notifyRevive'])
-    a.strx(0, SP, 0x30); a.strx(1, SP, 0x38); a.strx(2, SP, 0x28)
-    a.ldrx(0, SP, 0x48)
+    a.strx(0, SP, 0x50); a.strx(1, SP, 0x58); a.strx(2, SP, 0x48)
+    a.ldrx(0, SP, 0x68)
     a.movw(1, 0x184)
-    a.ldrx(2, SP, 0x30); a.ldrx(3, SP, 0x38); a.ldrx(4, SP, 0x28)
+    a.ldrx(2, SP, 0x50); a.ldrx(3, SP, 0x58); a.ldrx(4, SP, 0x48)
     a.movx(5, 1)
     a.bl(F['sendVarAll'])
-    a.unframe(0x60)
+    a.unframe(0x80)
     a.ret()
 
     # broadcast_pri(x0=m)
-    # frame 0x50 (bukan 0x40): stub morestack sendVarAll (argsize
+    # frame 0x60 (bukan 0x40): stub morestack sendVarAll (argsize
     # 0x30) men-spill argumen register ke [sp+8, sp+0x38); frame
     # 0x40 menaruh x29 simpanan di sp+0x30 sehingga tertimpa x4
-    # (cap) saat stack tumbuh -> rantai FP rusak. m di sp+0x38,
-    # x29/x30 di sp+0x40, keduanya di atas area spill.
+    # (cap) saat stack tumbuh -> rantai FP rusak. m di sp+0x48,
+    # x29/x30 di sp+0x50, keduanya di atas area spill (margin 0x10).
     a.label('broadcast_pri')
-    a.frame(0x50)
-    a.strx(0, SP, 0x38)
+    a.frame(0x60)
+    a.strx(0, SP, 0x48)
     a.bl(F['priPayload'])
     a.movr(4, 2); a.movr(3, 1); a.movr(2, 0)
-    a.ldrx(0, SP, 0x38)
+    a.ldrx(0, SP, 0x48)
     a.movw(1, 0x384)
     a.movx(5, 1)
     a.bl(F['sendVarAll'])
-    a.unframe(0x50)
+    a.unframe(0x60)
     a.ret()
 
     # send_equips_all(x0=m): equip semua bot ke tiap session
@@ -1025,6 +1051,75 @@ def build_cave(has_training):
     a.label('bind_done')
     a.unframe(0x50)
     a.ret()
+
+    # emote_cs(x0=m): sebagian bot emote di awal fight, seperti
+    # player asli. Emote behavior hanya jalan di waiting room BR
+    # (brPhase lokal CS dipaksa 2 + step hanya phase fight), jadi
+    # CS tidak pernah emote. Di sini bot dengan (idx+ronde)%3==0
+    # mengirim cmd 369 payload sama persis handleEmote manusia /
+    # emote behavior: [ent u32][emoteID u32][EffIdx u8=0]
+    # [IsLooping u8=0] via sendVarAll(m,369,payload,10,10,1),
+    # ID bergilir (idx+ronde)%5. Belum uji perangkat: apakah
+    # klien menampilkan emote avatar bot CS belum terbukti.
+    # frame 0x80: 68=i 60=ronde 58=m 48=payload (di atas spill
+    # morestack sendVarAll [sp+8,sp+0x38), x29/x30 di sp+0x70).
+    a.label('emote_cs')
+    a.frame(0x80)
+    a.strx(0, SP, 0x58)
+    a.ldrx(16, 0, 0x70)                  # ronde
+    a.strx(16, SP, 0x60)
+    a.strx(31, SP, 0x68)                  # i = 0
+    a.label('emote_loop')
+    a.ldrx(0, SP, 0x58)
+    a.ldrx(1, SP, 0x68)
+    a.ldrx(2, 0, 0x580)                   # brBots len
+    a.cmpr(1, 2)
+    a.bcond(GE, 'emote_done')
+    a.ldrx(2, 0, 0x578)                   # brBots ptr
+    a.addshift(2, 2, 1, 3)
+    a.ldrx(8, 2, 0)                       # bot
+    a.cbz(8, 'emote_next')
+    a.ldrx(10, 8, 0x10)                   # idx bot
+    a.ldrx(11, SP, 0x60)
+    a.addreg(11, 10, 11)                  # sel = idx + ronde
+    a.movx(12, 3)
+    a.emit(0x9AC00800 | (12 << 16) | (11 << 5) | 13)   # udiv x13,x11,x12
+    a.emit(0x9B008000 | (13 << 16) | (11 << 10) | (12 << 5) | 13)  # msub
+    a.cbnz(13, 'emote_next')              # hanya sel%3==0
+    a.ldrw(10, 8, 0)                      # ent
+    a.strw(10, SP, 0x48)                  # payload[0:4]
+    a.movx(12, 5)
+    a.emit(0x9AC00800 | (12 << 16) | (11 << 5) | 10)   # udiv x10,x11,x12
+    a.emit(0x9B008000 | (10 << 16) | (11 << 10) | (12 << 5) | 10)  # msub
+    a.adr(12, 'emote_ids')
+    a.emit(0xB8607800 | (10 << 16) | (12 << 5) | 10)   # ldr w10,[x12,x10,lsl #2]
+    a.strw(10, SP, 0x4c)                  # payload[4:8] emoteID
+    a.strh(31, SP, 0x50)                  # payload[8:10] EffIdx/IsLooping=0
+    a.ldrx(0, SP, 0x58)                   # m
+    a.movw(1, 369)                        # CmdEmote
+    a.addi(2, SP, 0x48)                   # payload
+    a.movx(3, 10)
+    a.movx(4, 10)
+    a.movx(5, 1)
+    a.bl(F['sendVarAll'])
+    a.label('emote_next')
+    a.ldrx(1, SP, 0x68)
+    a.addi(1, 1, 1)
+    a.strx(1, SP, 0x68)
+    a.b('emote_loop')
+    a.label('emote_done')
+    a.unframe(0x80)
+    a.ret()
+    a.label('emote_ids')
+    # Data 20 byte = 5 kata pc; tambah 1 kata padding nol agar pc
+    # dan panjang resolve sama (kalau tidak, label sesudah tabel
+    # bergeser 4 byte dari byte aslinya di cave).
+    a.words.append(('data', b''.join(struct.pack('<I', e) for e in
+                    (909000002, 909000014, 909000063,
+                     909000085, 909000094))))
+    for _ in range(4):
+        a.words.append(('skip',))
+    a.nop()                               # padding, tidak dieksekusi
 
     # count_humans(x0=m) -> x0=h1, x1=h2 (tanpa call). Pointer sesi
     # yang sama dihitung sekali: sesi duplikat saat setup/admit
@@ -1351,6 +1446,11 @@ def build_cave(has_training):
     a.ldrx(0, SP, 0x48)
     a.ldrx(16, 0, 0x580)
     a.cbz(16, 'fight_done')
+    # Emote sebagian bot di awal fight semua ronde (termasuk ronde 1),
+    # sebelum rush; join ulang di bawah hanya ronde >=2.
+    a.ldrx(0, SP, 0x48)
+    a.bl('emote_cs')
+    a.ldrx(0, SP, 0x48)
     a.ldrx(16, 0, 0x70)                  # ronde
     a.cmpi(16, 2)
     a.bcond(LT, 'fight_done')
@@ -1373,64 +1473,64 @@ def build_cave(has_training):
     # sessions dan total faction pendatang (manusia unik + bot) > 4.
     # Selain itu tidak melakukan apa-apa; CS tidak pernah fallback
     # ke retireOneBRBot. Non-CS: perilaku asli persis.
-    # frame 0xc0: 88=m 80=session 78=faction 70=i 68=bot 60=idx 58=ent
-    #             50/48/40=payload 38=total faction 30=j
+    # frame 0xe0: a8=m a0=session 98=faction 90=i 88=bot 80=idx 78=ent
+    #             70/68/60=payload 58=total faction 50=j
     a.label('retire_same')
     a.ldrx(1, SP, 0x4f0)                  # session baru (stack pemanggil)
-    a.frame(0xc0)
-    a.strx(0, SP, 0x88)
-    a.strx(1, SP, 0x80)
+    a.frame(0xe0)  # audit morestack: lokal >=0x50 > spill PlayerDead 0x40
+    a.strx(0, SP, 0xa8)
+    a.strx(1, SP, 0xa0)
     is_cs(0, uniq('retire'))
     a.tbz(16, 0, 'retire_original')
-    a.ldrx(1, SP, 0x80)
+    a.ldrx(1, SP, 0xa0)
     a.cbz(1, 'retire_done')
     a.ldrb(16, 1, 0x191)
-    a.strx(16, SP, 0x78)
+    a.strx(16, SP, 0x98)
     a.cmpiw(16, 1)
     a.bcond(EQ, 'retire_unique_init')
     a.cmpiw(16, 2)
     a.bcond(NE, 'retire_done')
     a.label('retire_unique_init')
     # Hitung kemunculan pointer sesi pendatang; harus tepat 1.
-    a.strx(31, SP, 0x38)                  # kemunculan = 0
-    a.strx(31, SP, 0x30)                  # j = 0
+    a.strx(31, SP, 0x58)                  # kemunculan = 0
+    a.strx(31, SP, 0x50)                  # j = 0
     a.label('retire_unique_loop')
-    a.ldrx(0, SP, 0x88)
-    a.ldrx(1, SP, 0x30)
+    a.ldrx(0, SP, 0xa8)
+    a.ldrx(1, SP, 0x50)
     a.ldrx(2, 0, 0x10)                    # sessions len
     a.cmpr(1, 2)
     a.bcond(GE, 'retire_unique_done')
     a.ldrx(2, 0, 0x8)
     a.addshift(2, 2, 1, 3)
     a.ldrx(2, 2, 0)
-    a.ldrx(3, SP, 0x80)
+    a.ldrx(3, SP, 0xa0)
     a.cmpr(2, 3)
     a.bcond(NE, 'retire_unique_next')
-    a.ldrx(16, SP, 0x38)
+    a.ldrx(16, SP, 0x58)
     a.addi(16, 16, 1)
-    a.strx(16, SP, 0x38)
+    a.strx(16, SP, 0x58)
     a.label('retire_unique_next')
-    a.ldrx(1, SP, 0x30)
+    a.ldrx(1, SP, 0x50)
     a.addi(1, 1, 1)
-    a.strx(1, SP, 0x30)
+    a.strx(1, SP, 0x50)
     a.b('retire_unique_loop')
     a.label('retire_unique_done')
-    a.ldrx(16, SP, 0x38)
+    a.ldrx(16, SP, 0x58)
     a.cmpi(16, 1)
     a.bcond(NE, 'retire_done')            # duplikat: bukan manusia baru
     # Total faction pendatang = manusia unik faction itu + bot-nya.
-    a.ldrx(0, SP, 0x88)
+    a.ldrx(0, SP, 0xa8)
     a.bl('count_humans')                  # x0=h1 x1=h2
-    a.ldrx(16, SP, 0x78)
+    a.ldrx(16, SP, 0x98)
     a.cmpi(16, 1)
     a.bcond(EQ, 'retire_total_h')
     a.movr(0, 1)
     a.label('retire_total_h')
-    a.strx(0, SP, 0x38)                   # total = manusia faction
-    a.strx(31, SP, 0x30)                  # j = 0
+    a.strx(0, SP, 0x58)                   # total = manusia faction
+    a.strx(31, SP, 0x50)                  # j = 0
     a.label('retire_botcount_loop')
-    a.ldrx(0, SP, 0x88)
-    a.ldrx(1, SP, 0x30)
+    a.ldrx(0, SP, 0xa8)
+    a.ldrx(1, SP, 0x50)
     a.ldrx(2, 0, 0x580)                   # brBots len
     a.cmpr(1, 2)
     a.bcond(GE, 'retire_total_done')
@@ -1439,72 +1539,72 @@ def build_cave(has_training):
     a.ldrx(2, 2, 0)
     a.cbz(2, 'retire_botcount_next')
     a.ldrb(16, 2, 5)
-    a.ldrx(17, SP, 0x78)
+    a.ldrx(17, SP, 0x98)
     a.cmpr(16, 17)
     a.bcond(NE, 'retire_botcount_next')
-    a.ldrx(16, SP, 0x38)
+    a.ldrx(16, SP, 0x58)
     a.addi(16, 16, 1)
-    a.strx(16, SP, 0x38)
+    a.strx(16, SP, 0x58)
     a.label('retire_botcount_next')
-    a.ldrx(1, SP, 0x30)
+    a.ldrx(1, SP, 0x50)
     a.addi(1, 1, 1)
-    a.strx(1, SP, 0x30)
+    a.strx(1, SP, 0x50)
     a.b('retire_botcount_loop')
     a.label('retire_total_done')
-    a.ldrx(16, SP, 0x38)
+    a.ldrx(16, SP, 0x58)
     a.cmpi(16, 4)
     a.bcond(LE, 'retire_done')            # total <= 4: tidak retire
     a.label('retire_find_init')
-    a.ldrx(0, SP, 0x88)
+    a.ldrx(0, SP, 0xa8)
     a.ldrx(16, 0, 0x580)
     a.subi(16, 16, 1)
-    a.strx(16, SP, 0x70)                  # i = len-1
+    a.strx(16, SP, 0x90)                  # i = len-1
     a.label('retire_find')
-    a.ldrx(1, SP, 0x70)
+    a.ldrx(1, SP, 0x90)
     a.cmpi(1, 0)
     a.bcond(LT, 'retire_done')            # tidak ada bot se-faction
-    a.ldrx(0, SP, 0x88)
+    a.ldrx(0, SP, 0xa8)
     a.ldrx(2, 0, 0x578)
     a.addshift(2, 2, 1, 3)
     a.ldrx(2, 2, 0)
     a.ldrb(16, 2, 5)
-    a.ldrx(17, SP, 0x78)
+    a.ldrx(17, SP, 0x98)
     a.cmpr(16, 17)
     a.bcond(EQ, 'retire_found')
     a.subi(1, 1, 1)
-    a.strx(1, SP, 0x70)
+    a.strx(1, SP, 0x90)
     a.b('retire_find')
     a.label('retire_found')
-    a.strx(2, SP, 0x68)                   # bot
-    a.strx(1, SP, 0x60)                   # idx
+    a.strx(2, SP, 0x88)                   # bot
+    a.strx(1, SP, 0x80)                   # idx
     a.ldrw(16, 2, 0)
-    a.strw(16, SP, 0x58)                  # ent
+    a.strw(16, SP, 0x78)                  # ent
     # PlayerDead(ent, pos, 0,0,0,0, 1, 0) -> broadcast cmd 0x6b
     a.ldrd(0, 2, 0x130); a.ldrd(1, 2, 0x138); a.ldrd(2, 2, 0x140)
-    a.ldrw(0, SP, 0x58)
+    a.ldrw(0, SP, 0x78)
     a.movr(1, 31); a.movr(2, 31); a.movr(3, 31)
     a.movr(4, 31); a.movr(5, 31)
     a.movx(6, 1)
     a.movr(7, 31)
     a.bl(F['playerDead'])
-    a.strx(0, SP, 0x50); a.strx(1, SP, 0x48); a.strx(2, SP, 0x40)
-    a.ldrx(0, SP, 0x88)
+    a.strx(0, SP, 0x70); a.strx(1, SP, 0x68); a.strx(2, SP, 0x60)
+    a.ldrx(0, SP, 0xa8)
     a.movw(1, 0x6b)
-    a.ldrx(2, SP, 0x50); a.ldrx(3, SP, 0x48); a.ldrx(4, SP, 0x40)
+    a.ldrx(2, SP, 0x70); a.ldrx(3, SP, 0x68); a.ldrx(4, SP, 0x60)
     a.movx(5, 1)
     a.bl(F['sendVarAll'])
-    a.ldrx(0, SP, 0x88)
-    a.ldrw(1, SP, 0x58)
+    a.ldrx(0, SP, 0xa8)
+    a.ldrw(1, SP, 0x78)
     a.bl('delete_hp_life')
     # hapus dari slice: tukar dengan elemen terakhir, len--
     # (store pointer memakai write barrier seperti kode Go asli)
-    a.ldrx(0, SP, 0x88)
+    a.ldrx(0, SP, 0xa8)
     a.ldrx(2, 0, 0x578)                   # ptr
     a.ldrx(3, 0, 0x580)                   # len
     a.subi(4, 3, 1)                       # last idx
     a.addshift(5, 2, 4, 3)
     a.ldrx(6, 5, 0)                       # last bot
-    a.ldrx(7, SP, 0x60)                   # idx
+    a.ldrx(7, SP, 0x80)                   # idx
     a.addshift(8, 2, 7, 3)                # &slice[idx]
     a.adrp(17, WB_ENABLED)
     a.ldrw(17, 17, WB_ENABLED & 0xFFF)
@@ -1515,7 +1615,7 @@ def build_cave(has_training):
     a.stp(6, 9, 25, 0)
     a.label('retire_swap')
     a.strx(6, 8, 0)
-    a.ldrx(0, SP, 0x88)
+    a.ldrx(0, SP, 0xa8)
     a.ldrx(2, 0, 0x578)
     a.ldrx(3, 0, 0x580)
     a.subi(4, 3, 1)
@@ -1529,17 +1629,17 @@ def build_cave(has_training):
     a.stp(31, 9, 25, 0)
     a.label('retire_clear')
     a.strx(31, 5, 0)
-    a.ldrx(0, SP, 0x88)
+    a.ldrx(0, SP, 0xa8)
     a.ldrx(3, 0, 0x580)
     a.subi(3, 3, 1)
     a.strx(3, 0, 0x580)
     a.label('retire_done')
-    a.unframe(0xc0)
+    a.unframe(0xe0)
     a.ret()
     a.label('retire_original')
-    a.ldrx(0, SP, 0x88)
+    a.ldrx(0, SP, 0xa8)
     a.bl(F['retireOneBRBot'])
-    a.unframe(0xc0)
+    a.unframe(0xe0)
     a.ret()
 
     # ================= friendly-fire CS mati =================
@@ -1726,6 +1826,7 @@ def build_cave(has_training):
     data_double('const_back_neg', -1.1)
 
     cave = a.resolve()
+    assert len(cave) == a.pc - CAVE_VA, (len(cave), a.pc - CAVE_VA)
     assert len(cave) <= CAVE_SIZE, len(cave)
     return cave, a.labels
 
@@ -1771,12 +1872,16 @@ def sites(labels):
         0x5224b0: ('02a45039', b(0x5224b0, 'phase_takeover')),
         0x506070: ('900b40f9', b(0x506070, 'ff_guard')),
         0x509090: ('900b40f9', b(0x509090, 'spectate_entry')),
-        # intercept nav anti-clipping (entry fungsi):
+        # intercept nav arena CS (entry fungsi):
         0x4fc610: ('900b40f9', b(0x4fc610, 'ground_y')),
         0x4fc690: ('900b40f9', b(0x4fc690, 'ground_y_from')),
+        0x4fc710: ('900b40f9', b(0x4fc710, 'point_blocked')),
+        0x4fceb0: ('900b40f9', b(0x4fceb0, 'segment_blocked')),
+        0x4fd300: ('900b40f9', b(0x4fd300, 'walk_blocked')),
         0x4fd960: ('900b40f9', b(0x4fd960, 'trace_walk')),
         0x4fde60: ('900b40f9', b(0x4fde60, 'eject')),
         0x4fe410: ('900b40f9', b(0x4fe410, 'find_path')),
+        0x4fefb0: ('900b40f9', b(0x4fefb0, 'find_cover')),
         # retire CS bebas MATCH_BOT (ldr x1,[x27,#0xfa8]):
         0x51c5e4: ('61d747f9', b(0x51c5e4, 'retire_target')),
         # spawn manusia 1,1 m di belakang fence, di dalam kotak
