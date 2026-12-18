@@ -315,7 +315,7 @@ async function touch(ctx, nowMs = Date.now()) {
           game_mode: ev.invite.game_mode || 1,
           group_mode: spec ? spec.group_mode : 3,
           owner_id: Number(inviter.uid),
-          room_type: 0
+          room_type: spec ? spec.room_type : 1
         }, ctx.logger);
       }
     }
@@ -523,21 +523,53 @@ function marqueeLines(account, nowMs = Date.now()) {
 
 // ---------------------------------------------------------------------------
 // Dummy custom rooms (room list). Mode/map pairs follow this server's
-// catalogue (GameOpeningInfo overlay): BR map1/mode1, CS map1/mode15,
-// Training map7/mode23, Lone Wolf map11/mode43 (FightClub); TDM mode24.
-// The mode is a list label + the mode handed to RoomStart; whether the match
+// catalogue + gamemode_and_map_config: BR map1/mode1, CS map1/mode15,
+// TDM map1/mode24, Training map7/mode23, Lone Wolf map11/mode43,
+// Pet Mania (Werewolves) map8/mode37, Pet Rumble (Rushing Pets)
+// map12/mode44. The mode is handed to RoomStart as-is; whether the match
 // server can actually run each mode is the match layer's concern.
+//
+// room_type is LOAD-BEARING (tcp.ERoom.Type: CASUAL=1, LEAGUE_NORMAL=2,
+// WEREWOLVES=7, RUSHING_PETS=9): the client's room-list tabs filter on it
+// (TabType NORMAL=1/LEAGUE=2/WEREWOLVES=3/RUSHING_PETS=5, mirrored in
+// RoomListReq.room_type/room_tab_type). Dummy rooms used to ship
+// room_type=0, which belongs to NO tab — the Casual tab rendered empty
+// even though the server returned 8 rooms. Every spec below therefore
+// carries the room_type of the tab it belongs to, and mergeRoomList
+// applies the same room_type/tab/game_modes filters the client asks for.
 // ---------------------------------------------------------------------------
+const ROOM_TYPE = Object.freeze({ CASUAL: 1, LEAGUE: 2, WEREWOLVES: 7, RUSHING_PETS: 9 });
+// RoomListReq.room_tab_type (tcp.ERoom.TabType) -> room_types shown there.
+const TAB_ROOM_TYPES = Object.freeze({
+  1: [1],        // NORMAL (Casual)
+  2: [2, 6],     // LEAGUE (normal + batch)
+  3: [7],        // WEREWOLVES (Pet Mania)
+  4: [8],        // WORKSHOP
+  5: [9]         // RUSHING_PETS (Pet Rumble)
+});
 const ROOM_SPECS = Object.freeze([
-  { name: 'BR Santai Mabar', map_id: 1, game_mode: 1, group_mode: 3, max_member_num: 8, base_members: 5 },
-  { name: 'BR Push Rank', map_id: 1, game_mode: 1, group_mode: 3, max_member_num: 8, base_members: 6 },
-  { name: 'CS 4v4 Seru', map_id: 1, game_mode: 15, group_mode: 3, max_member_num: 8, base_members: 6 },
-  { name: 'CS Santai Aja', map_id: 1, game_mode: 15, group_mode: 3, max_member_num: 8, base_members: 4 },
-  { name: 'TDM Latihan Aim', map_id: 1, game_mode: 24, group_mode: 3, max_member_num: 8, base_members: 5 },
-  { name: 'Training Ground Santai', map_id: 7, game_mode: 23, group_mode: 3, max_member_num: 8, base_members: 3 },
-  { name: 'Lone Wolf 1v1', map_id: 11, game_mode: 43, group_mode: 0, max_member_num: 4, base_members: 2 },
-  { name: 'Room Anak Jambi', map_id: 1, game_mode: 15, group_mode: 3, max_member_num: 8, base_members: 7 }
+  // --- Casual (room_type 1) -------------------------------------------------
+  { name: 'BR Santai Mabar', map_id: 1, game_mode: 1, group_mode: 3, room_type: 1, max_member_num: 8, base_members: 5, base_spectators: 1 },
+  { name: 'CS 4v4 Seru', map_id: 1, game_mode: 15, group_mode: 3, room_type: 1, max_member_num: 8, base_members: 6, base_spectators: 1 },
+  { name: 'CS Santai Aja', map_id: 1, game_mode: 15, group_mode: 3, room_type: 1, max_member_num: 8, base_members: 4, base_spectators: 0 },
+  { name: 'TDM Latihan Aim', map_id: 1, game_mode: 24, group_mode: 3, room_type: 1, max_member_num: 8, base_members: 5, base_spectators: 0 },
+  { name: 'Training Ground Santai', map_id: 7, game_mode: 23, group_mode: 3, room_type: 1, max_member_num: 8, base_members: 3, base_spectators: 0 },
+  { name: 'Lone Wolf 1v1', map_id: 11, game_mode: 43, group_mode: 0, room_type: 1, max_member_num: 4, base_members: 2, base_spectators: 1 },
+  { name: 'Room Anak Jambi', map_id: 1, game_mode: 15, group_mode: 3, room_type: 1, max_member_num: 8, base_members: 6, base_spectators: 1 },
+  // --- League (room_type 2) -------------------------------------------------
+  { name: 'BR Push Rank', map_id: 1, game_mode: 1, group_mode: 3, room_type: 2, max_member_num: 8, base_members: 6, base_spectators: 1 },
+  { name: 'CS League Seru', map_id: 1, game_mode: 15, group_mode: 3, room_type: 2, max_member_num: 8, base_members: 6, base_spectators: 1 },
+  { name: 'CS League Santai', map_id: 1, game_mode: 15, group_mode: 3, room_type: 2, max_member_num: 8, base_members: 4, base_spectators: 0 },
+  { name: 'TDM League Aim', map_id: 1, game_mode: 24, group_mode: 3, room_type: 2, max_member_num: 8, base_members: 5, base_spectators: 0 },
+  { name: 'Lone Wolf League', map_id: 11, game_mode: 43, group_mode: 0, room_type: 2, max_member_num: 4, base_members: 2, base_spectators: 0 },
+  // --- Pet Mania / Werewolves (room_type 7, map 8, mode 37) -----------------
+  { name: 'Pet Mania Santai', map_id: 8, game_mode: 37, group_mode: 3, room_type: 7, max_member_num: 8, base_members: 5, base_spectators: 1 },
+  { name: 'Pet Mania Rame', map_id: 8, game_mode: 37, group_mode: 3, room_type: 7, max_member_num: 8, base_members: 6, base_spectators: 0 },
+  // --- Pet Rumble / Rushing Pets (room_type 9, map 12, mode 44) -------------
+  { name: 'Pet Rumble Santai', map_id: 12, game_mode: 44, group_mode: 3, room_type: 9, max_member_num: 8, base_members: 4, base_spectators: 1 },
+  { name: 'Pet Rumble Rame', map_id: 12, game_mode: 44, group_mode: 3, room_type: 9, max_member_num: 8, base_members: 6, base_spectators: 0 }
 ]);
+const MAX_SPECTATORS = 4;
 
 function isDummyRoomId(id) {
   const n = Number(id);
@@ -560,11 +592,11 @@ function dummyRooms(nowMs = Date.now()) {
     group_mode: spec.group_mode,
     cur_member_num: roomMemberCount(spec, i, nowMs),
     max_member_num: spec.max_member_num,
-    cur_spectator_num: 0,
-    max_spectator_num: 4,
+    cur_spectator_num: Math.min(MAX_SPECTATORS - 1, spec.base_spectators || 0),
+    max_spectator_num: MAX_SPECTATORS,
     state: 0, // WAITING
     need_code: false,
-    room_type: 0,
+    room_type: spec.room_type,
     level_visual_style: 0,
     is_cs_advanced: false,
     room_setting: 0
@@ -574,8 +606,10 @@ function dummyRooms(nowMs = Date.now()) {
 function dummyRoomSpec(roomId, nowMs = Date.now()) {
   if (!isDummyRoomId(roomId)) return null;
   const i = Number(roomId) - DUMMY_ROOM_ID_BASE;
-  return { ...ROOM_SPECS[i], index: i, id: Number(roomId), room_type: 0,
-    cur_member_num: roomMemberCount(ROOM_SPECS[i], i, nowMs) };
+  return { ...ROOM_SPECS[i], index: i, id: Number(roomId),
+    cur_member_num: roomMemberCount(ROOM_SPECS[i], i, nowMs),
+    cur_spectator_num: Math.min(MAX_SPECTATORS - 1, ROOM_SPECS[i].base_spectators || 0),
+    max_spectator_num: MAX_SPECTATORS };
 }
 
 /** Dummy member accounts seated in a dummy room (deterministic slice). */
@@ -589,11 +623,42 @@ function dummyRoomMemberAccounts(roomId, region, nowMs = Date.now()) {
   return out;
 }
 
+/** Dummy spectator accounts (the slice right after the members). */
+function dummyRoomSpectatorAccounts(roomId, region, nowMs = Date.now()) {
+  const spec = dummyRoomSpec(roomId, nowMs);
+  if (!spec || !spec.cur_spectator_num) return [];
+  const all = dummy.dummyAccounts(region);
+  const start = ((spec.index * 3) + spec.cur_member_num) % all.length;
+  const memberIds = new Set(dummyRoomMemberAccounts(roomId, region, nowMs).map((a) => Number(a.uid)));
+  const out = [];
+  for (let i = 0; out.length < spec.cur_spectator_num && i < all.length; i += 1) {
+    const acc = all[(start + i) % all.length];
+    if (!memberIds.has(Number(acc.uid))) out.push(acc);
+  }
+  return out;
+}
+
 /** Room record in src/tcp/rooms.js shape, ready to seed into the bus. */
 function dummyRoomRecord(roomId, region, nowMs = Date.now()) {
   const spec = dummyRoomSpec(roomId, nowMs);
   if (!spec) return null;
   const members = dummyRoomMemberAccounts(roomId, region, nowMs);
+  const spectators = dummyRoomSpectatorAccounts(roomId, region, nowMs);
+  const recordOf = (acc, i, role) => {
+    const sel = acc.selected_items || {};
+    return {
+      account_id: Number(acc.uid),
+      nickname: acc.nickname,
+      head_pic: sel.head_pic || 0,
+      banner_id: sel.banner_id || 0,
+      role, // tcp.ERoom.PlayerRole: MEMBER=1, SPECTATOR=2
+      group_id: role === 2 ? 0 : (i % 2) + 1,
+      seat: role === 2 ? -1 : Math.floor(i / 2),
+      ready: true,
+      rank: acc.rank || 1,
+      cs_rank: 1
+    };
+  };
   return {
     id: spec.id,
     name: spec.name,
@@ -603,45 +668,52 @@ function dummyRoomRecord(roomId, region, nowMs = Date.now()) {
     game_mode: spec.game_mode,
     group_mode: spec.group_mode,
     max_member_num: spec.max_member_num,
-    max_spectator_num: 4,
+    max_spectator_num: MAX_SPECTATORS,
     state: 0,
-    room_type: 0,
-    enable_death_spectate: false,
+    room_type: spec.room_type,
+    enable_death_spectate: true,
     level_visual_style: 0,
     room_setting: 0,
     room_setting2: 0,
     is_cs_advanced: false,
     cs_advanced_b64: '',
-    members: members.map((acc, i) => {
-      const sel = acc.selected_items || {};
-      return {
-        account_id: Number(acc.uid),
-        nickname: acc.nickname,
-        head_pic: sel.head_pic || 0,
-        banner_id: sel.banner_id || 0,
-        role: 1,
-        group_id: (i % 2) + 1,
-        seat: Math.floor(i / 2),
-        ready: true,
-        rank: acc.rank || 1,
-        cs_rank: 1
-      };
-    }),
+    members: [
+      ...members.map((acc, i) => recordOf(acc, i, 1)),
+      ...spectators.map((acc, i) => recordOf(acc, i, 2))
+    ],
     createdAt: nowMs,
     ff22_dummy: true
   };
+}
+
+/**
+ * Does a RoomBasicInfo belong to the list the client asked for?
+ * RoomListReq carries room_id / room_type / game_modes / room_tab_type;
+ * honour every filter that is set (the client ALSO filters locally, so a
+ * room that fails here would render as an empty tab, not as a wrong row).
+ */
+function roomMatchesListReq(room, req) {
+  if (!req) return true;
+  if (Number(req.room_id)) return Number(room.id) === Number(req.room_id);
+  const tabTypes = TAB_ROOM_TYPES[Number(req.room_tab_type)];
+  if (tabTypes && !tabTypes.includes(Number(room.room_type))) return false;
+  if (Number(req.room_type) && Number(room.room_type) !== Number(req.room_type)) return false;
+  const modes = Array.isArray(req.game_modes) ? req.game_modes.map(Number).filter(Boolean) : [];
+  if (modes.length && !modes.includes(Number(room.game_mode))) return false;
+  return true;
 }
 
 /** Merge real + dummy room basics, dedupe by id (real wins), apply filter. */
 function mergeRoomList(realList, req, nowMs = Date.now()) {
   const byId = new Map();
   for (const r of dummyRooms(nowMs)) byId.set(Number(r.id), r);
-  for (const r of realList || []) byId.set(Number(r.id), r); // materialised room wins
-  let out = [...byId.values()];
-  const modes = req && Array.isArray(req.game_modes) ? req.game_modes.map(Number).filter(Boolean) : [];
-  if (modes.length) out = out.filter((r) => modes.includes(Number(r.game_mode)));
-  if (req && Number(req.room_id)) out = out.filter((r) => Number(r.id) === Number(req.room_id));
-  return out.sort((a, c) => Number(a.id) - Number(c.id));
+  for (const r of realList || []) {
+    // Heal stale records with room_type 0 (no tab) at display time.
+    byId.set(Number(r.id), Number(r.room_type) ? r : { ...r, room_type: 1 });
+  } // materialised room wins
+  return [...byId.values()]
+    .filter((r) => roomMatchesListReq(r, req))
+    .sort((a, c) => Number(a.id) - Number(c.id));
 }
 
 module.exports = {
@@ -670,6 +742,10 @@ module.exports = {
   dummyRooms,
   dummyRoomSpec,
   dummyRoomMemberAccounts,
+  dummyRoomSpectatorAccounts,
+  roomMatchesListReq,
+  ROOM_TYPE,
+  TAB_ROOM_TYPES,
   dummyRoomRecord,
   mergeRoomList
 };

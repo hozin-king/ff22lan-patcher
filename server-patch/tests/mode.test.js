@@ -63,9 +63,16 @@ function roundTrip(typeName, obj) {
   delete process.env.FF22_LONEWOLF;
   delete process.env.FF22_CSRANKED;
 
-  // --- RoomCreateRule: CS x2 + Lone Wolf x2 ------------------------------
+  // --- RoomCreateRule: CS/LW/BR/TDM/Training x Casual/League -------------
+  delete process.env.FF22_ROOM_MODES;
   const rules = (await roomCreateRule.handler({}, ctx)).room_create_rules;
-  assert.strictEqual(rules.length, 4);
+  assert.strictEqual(rules.length, 10, '5 modes x casual/league');
+  for (const mode of [15, 43, 1, 24, 23]) {
+    assert.strictEqual(rules.filter((r) => r.game_mode === mode).length, 2, `mode ${mode} casual+league`);
+  }
+  assert(rules.every((r) => r.spectators[0] === 2), 'default spectators=2 (Spectate works)');
+  assert(rules.some((r) => r.game_mode === 23 && r.map_id === 7), 'training map7/mode23');
+  assert(rules.some((r) => r.game_mode === 24 && r.map_id === 1), 'tdm map1/mode24');
   const lwRules = rules.filter((r) => r.game_mode === 43);
   assert.strictEqual(lwRules.length, 2, 'LW rule for casual + league');
   for (const r of lwRules) {
@@ -77,13 +84,15 @@ function roundTrip(typeName, obj) {
   assert.strictEqual(rules.filter((r) => r.game_mode === 15).length, 2, 'CS rules intact');
 
   const dRules = roundTrip('proto.RoomCreateRuleRes', await roomCreateRule.handler({}, ctx));
-  assert.strictEqual(dRules.room_create_rules.length, 4);
+  assert.strictEqual(dRules.room_create_rules.length, 10);
   assert(dRules.room_create_rules.some((r) => r.map_id === 11 && r.game_mode === 43));
 
   process.env.FF22_LONEWOLF = '0';
+  process.env.FF22_ROOM_MODES = '0';
   const offRules = (await roomCreateRule.handler({}, ctx)).room_create_rules;
-  assert.strictEqual(offRules.length, 2, 'kill switch: CS-only rules');
+  assert.strictEqual(offRules.length, 2, 'kill switches: CS-only rules');
   delete process.env.FF22_LONEWOLF;
+  delete process.env.FF22_ROOM_MODES;
 
   // --- Fight Club round count decoding -----------------------------------
   // room_setting2 bits 6-7 = index; TABLES.fightClubRound {1:9,2:11,3:13}.

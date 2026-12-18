@@ -1,0 +1,386 @@
+'use strict';
+
+/**
+ * EProtocol.GROUP (5) handlers.
+ *
+ * Exports an array of route descriptors picked up by src/tcp/router.js.
+ */
+
+const { EProtocol, EGroup, EGroupErr, EGroupLeaveReason, EMatchmaking } = require('../protocol');
+const groups = require('../groups');
+const matchmaker = require('../matchmaker');
+const { getRepo } = require('../../db/repo');
+const { getBus } = require('../../bus/instance');
+const dummy = require('../../handlers/_dummy');
+// Overlay: GROUP START stamps the reachable match host (ctx.localAddress,
+// see matchmaker header) and never queues dummy teammates (no session;
+// bots fill their seats). Stock copy otherwise.
+
+function modeFromGroup(group, ctx) {
+  return {
+    map_id: (Array.isArray(group.map_ids) && group.map_ids[0]) || 1,
+    game_mode: group.game_mode || 1,
+    match_mode: group.match_mode || 1,
+    difficulty: group.difficulty || 0,
+    group_mode: group.group_mode != null ? group.group_mode : 0,
+    host: (ctx && ctx.localAddress) || ''
+  };
+}
+
+async function resolveGroupMemberAccounts(group, callerAccount) {
+  const out = [];
+  const callerId = Number(callerAccount.uid || callerAccount.account_id || 0);
+  for (const m of (group.members || [])) {
+    if (Number(m.account_id) === callerId) {
+      out.push(callerAccount);
+    } else if (dummy.enabled() && dummy.isDummyPlayerId(m.account_id)) {
+      continue; // dummy teammate: bots fill the seat, never queue them
+    } else {
+      let acc = await getRepo().getById(Number(m.account_id)).catch(() => null);
+      if (!acc) {
+        acc = {
+          uid: Number(m.account_id), account_id: Number(m.account_id),
+          nickname: m.nickname || 'Player', region: m.region || callerAccount.region,
+          rank: m.rank || 0,
+          selected_items: { head_pic: m.head_pic || 0, banner_id: m.banner_id || 0 }
+        };
+      }
+      out.push(acc);
+    }
+  }
+  return out;
+}
+
+const createHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.CREATE,
+  reqType: 'tcp.GroupCreateReq',
+  resType: 'tcp.GroupInfo',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = await groups.create(ctx.account, reqObj);
+      return groups.toGroupInfo(group);
+    });
+  }
+};
+
+const inviteHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.INVITE,
+  reqType: 'tcp.GroupInviteReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      await groups.invite(ctx.account, reqObj);
+      return {};
+    });
+  }
+};
+
+const acceptHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.ACCEPT,
+  reqType: 'tcp.GroupAcceptReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const { group, already } = await groups.accept(ctx.account, reqObj);
+      const info = groups.toGroupInfo(group);
+      // Push JOIN_NTF (cmd=6) to ALL members including the joiner so OnMsgGroup_JoinNtf
+      // fires UIModelGroup::OnGroupJoin + Event 0x19a on the joiner's client too.
+      groups.broadcast(
+        group,
+        already ? ctx.account.uid : null,
+        EGroup.JOIN_NTF,
+        'tcp.GroupInfo',
+        info
+      );
+      if (already) {
+        groups.pushToAccount(ctx.account.uid, EGroup.JOIN_NTF, 'tcp.GroupInfo', info);
+      }
+      return {};
+    });
+  }
+};
+
+const refuseHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.REFUSE,
+  reqType: 'tcp.GroupRefuseReq',
+  resType: 'tcp.Empty',
+  async handler(_reqObj, _ctx) {
+    return {};
+  }
+};
+
+const leaveHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.LEAVE,
+  reqType: 'tcp.GroupLeaveReq',
+  resType: 'tcp.Empty',
+  async handler(_reqObj, ctx) {
+    matchmaker.cancel(ctx.account.uid);
+    const res = await groups.leave(ctx.account.uid, EGroupLeaveReason.NORMAL);
+    if (res && !res.dismissed) {
+      groups.broadcast(res.group, ctx.account.uid, EGroup.LEAVE_NTF, 'tcp.GroupLeaveNtf', {
+        leaver_id: Number(ctx.account.uid),
+        reason: EGroupLeaveReason.NORMAL,
+        group_info: groups.toGroupInfo(res.group)
+      });
+    }
+    return {};
+  }
+};
+
+const groupInfoHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.GROUPINFO,
+  reqType: 'tcp.GroupInfoReq',
+  resType: 'tcp.GroupInfo',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = reqObj.group_id ? await groups.get(reqObj.group_id) : await groups.getByAccount(ctx.account.uid);
+      if (!group) throw new groups.GroupError(EGroupErr.NOTINGROUP);
+      return groups.toGroupInfo(group);
+    });
+  }
+};
+
+const readyHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.READY,
+  reqType: 'tcp.GroupReadyReq',
+  resType: 'tcp.GroupInfo',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = await groups.setReady(ctx.account.uid, reqObj.ready);
+      const info = groups.toGroupInfo(group);
+      groups.broadcast(group, ctx.account.uid, EGroup.READY_NTF, 'tcp.GroupInfo', info);
+      return info;
+    });
+  }
+};
+
+const changeHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.CHANGE,
+  reqType: 'tcp.GroupChangeReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = await groups.change(ctx.account.uid, reqObj);
+      const info = groups.toGroupInfo(group);
+      groups.broadcast(group, null, EGroup.CHANGE_NTF, 'tcp.GroupInfo', info);
+      return {};
+    });
+  }
+};
+
+const startHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.START,
+  reqType: 'tcp.GroupStartReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = await groups.get(reqObj.group_id) || await groups.getByAccount(ctx.account.uid);
+      if (!group) throw new groups.GroupError(EGroupErr.NOTINGROUP);
+      await groups.setMatchmakingState(group.id, true);
+      const info = groups.toGroupInfo(group);
+      const mode = modeFromGroup(group, ctx);
+      const accounts = await resolveGroupMemberAccounts(group, ctx.account);
+      matchmaker.enqueueParty(accounts, mode, group.id);
+      groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
+        group_info: info,
+        avg_wait_time_sec: 15
+      });
+      groups.broadcast(group, null, EMatchmaking.START_NTF, 'tcp.MatchmakingStartNtf', {
+        map_ids: info.map_ids,
+        game_mode: info.game_mode,
+        difficulty: info.difficulty,
+        match_mode: info.match_mode,
+        avg_wait_time_sec: 15
+      }, EProtocol.MATCHMAKING);
+      return {};
+    });
+  }
+};
+
+const stopHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.STOP,
+  reqType: 'tcp.GroupStopReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = await groups.get(reqObj.group_id) || await groups.getByAccount(ctx.account.uid);
+      if (!group) throw new groups.GroupError(EGroupErr.NOTINGROUP);
+      await groups.setMatchmakingState(group.id, false);
+      matchmaker.cancelMany((group.members || []).map((m) => m.account_id));
+      const info = groups.toGroupInfo(group);
+      const stopper = (group.members || []).find((m) => Number(m.account_id) === Number(ctx.account.uid))
+        || groups.toMemberInfo(group.members[0] || { account_id: ctx.account.uid }, group.map_ids);
+      groups.broadcast(group, null, EGroup.STOP_NTF, 'tcp.GroupStopNtf', {
+        stoper_info: groups.toMemberInfo(stopper, group.map_ids),
+        group_info: info
+      });
+      groups.broadcast(group, null, EMatchmaking.STOP_NTF, 'tcp.Empty', {}, EProtocol.MATCHMAKING);
+      return {};
+    });
+  }
+};
+
+const kickHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.KICKOUT,
+  reqType: 'tcp.KickOutReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const targetId = Number(reqObj.kickout_id || 0);
+      const group = await groups.kick(ctx.account.uid, targetId);
+      const info = groups.toGroupInfo(group);
+      const ntf = {
+        leaver_id: targetId,
+        reason: EGroupLeaveReason.KICKOUT,
+        group_info: info
+      };
+      groups.pushToAccount(targetId, EGroup.LEAVE_NTF, 'tcp.GroupLeaveNtf', ntf);
+      groups.broadcast(group, null, EGroup.LEAVE_NTF, 'tcp.GroupLeaveNtf', ntf);
+      return {};
+    });
+  }
+};
+
+const changePubPvtHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.CHANGEPUBPVT,
+  reqType: 'tcp.ChangePubPvtReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = await groups.setPubPvt(ctx.account.uid, reqObj.is_public);
+      groups.broadcast(group, null, EGroup.CHANGEPUBPVT_NTF, 'tcp.ChangePubPvtNtf', {
+        is_public: !!group.is_public
+      });
+      return {};
+    });
+  }
+};
+
+const getCodeHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.GETGROUPCODE,
+  reqType: 'tcp.GetGroupCodeReq',
+  resType: 'tcp.GetGroupCodeNtf',
+  resCmd: EGroup.GETGROUPCODE_NTF,
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = await groups.get(reqObj.group_id) || await groups.getByAccount(ctx.account.uid);
+      if (!group) throw new groups.GroupError(EGroupErr.NOTINGROUP);
+      return { group_code: group.group_code || '' };
+    });
+  }
+};
+
+const changeAvailMapsHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.CHANGEAVAILABLEMAPS,
+  reqType: 'tcp.GroupChangeAvailableMapsReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = await groups.changeAvailableMaps(ctx.account.uid, reqObj.group_id, reqObj.available_maps);
+      groups.broadcast(group, null, EGroup.CHANGEAVAILABLEMAPS_NTF, 'tcp.GroupChangeAvailableMapsNtf', {
+        account_id: Number(ctx.account.uid),
+        available_maps: Array.isArray(reqObj.available_maps) ? reqObj.available_maps : []
+      });
+      return {};
+    });
+  }
+};
+
+const joinHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.JOIN,
+  reqType: 'tcp.GroupJoinReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const res = await groups.joinRequestOrAccept(ctx.account, reqObj);
+      if (res.mode === 'joined') {
+        const info = groups.toGroupInfo(res.group);
+        groups.broadcast(res.group, res.already ? ctx.account.uid : null, EGroup.JOIN_NTF, 'tcp.GroupInfo', info);
+        if (res.already) {
+          groups.pushToAccount(ctx.account.uid, EGroup.JOIN_NTF, 'tcp.GroupInfo', info);
+        }
+      }
+      return {};
+    });
+  }
+};
+
+const acceptJoinHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.ACCEPTJOIN,
+  reqType: 'tcp.GroupAcceptJoinReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const joinerId = Number(reqObj.joiner_account_id || 0);
+      const joinerAcc = await getRepo().getById(joinerId).catch(() => null);
+      if (!joinerAcc) throw new groups.GroupError(EGroupErr.CREATEPLAYERFAIL);
+      const bus = getBus();
+      if (!bus || !(await bus.getNode(joinerId))) throw new groups.GroupError(EGroupErr.INVITEEALREADYOFFLINE);
+      const { group, joiner, already } = await groups.accept(joinerAcc, {
+        group_id: reqObj.group_id,
+        available_maps: reqObj.joiner_available_maps
+      });
+      const info = groups.toGroupInfo(group);
+      groups.broadcast(group, already ? joinerId : null, EGroup.JOIN_NTF, 'tcp.GroupInfo', info);
+      if (already) {
+        groups.pushToAccount(joinerId, EGroup.JOIN_NTF, 'tcp.GroupInfo', info);
+      }
+      return {};
+    });
+  }
+};
+
+const showEmoteHandler = {
+  protocol: EProtocol.GROUP,
+  subcmd: EGroup.SHOWEMOTE,
+  reqType: 'tcp.ShowEmoteReq',
+  resType: 'tcp.Empty',
+  async handler(reqObj, ctx) {
+    return groups.runOp(ctx, async () => {
+      const group = await groups.get(reqObj.group_id) || await groups.getByAccount(ctx.account.uid);
+      if (!group) return {};
+      groups.broadcast(group, null, EGroup.SHOWEMOTE_NTF, 'tcp.ShowEmoteNtf', {
+        account_id: Number(ctx.account.uid),
+        emote_id: Number(reqObj.emote_id || 0),
+        random_id_list: Array.isArray(reqObj.random_id_list) ? reqObj.random_id_list : []
+      });
+      return {};
+    });
+  }
+};
+
+module.exports = [
+  createHandler,
+  inviteHandler,
+  acceptHandler,
+  refuseHandler,
+  leaveHandler,
+  groupInfoHandler,
+  readyHandler,
+  changeHandler,
+  startHandler,
+  stopHandler,
+  kickHandler,
+  changePubPvtHandler,
+  getCodeHandler,
+  changeAvailMapsHandler,
+  joinHandler,
+  acceptJoinHandler,
+  showEmoteHandler
+];

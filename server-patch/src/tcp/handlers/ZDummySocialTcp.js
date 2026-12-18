@@ -163,13 +163,14 @@ async function ensureGroupCapacity(group, needed, callerId, ctx) {
   }
 }
 
-function modeFromGroup(group) {
+function modeFromGroup(group, ctx) {
   return {
     map_id: (Array.isArray(group.map_ids) && group.map_ids[0]) || 1,
     game_mode: group.game_mode || 1,
     match_mode: group.match_mode || 1,
     difficulty: group.difficulty || 0,
-    group_mode: group.group_mode != null ? group.group_mode : 0
+    group_mode: group.group_mode != null ? group.group_mode : 0,
+    host: (ctx && ctx.localAddress) || ''
   };
 }
 
@@ -200,7 +201,7 @@ async function startGroupMatch(group, ctx) {
   if (!accounts.length) return false;
   await groups.setMatchmakingState(group.id, true);
   const info = groups.toGroupInfo(group);
-  matchmaker.enqueueParty(accounts, modeFromGroup(group), group.id);
+  matchmaker.enqueueParty(accounts, modeFromGroup(group, ctx), group.id);
   groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
     group_info: info, avg_wait_time_sec: 15
   });
@@ -359,7 +360,7 @@ const roomInviteHandler = {
         inviter_info: inviter ? rooms.playerInfo(inviter, room.map_id)
           : activity.roomPlayerInfo(ctx.account, 1, room.map_id),
         map_id: room.map_id, game_mode: room.game_mode, group_mode: room.group_mode,
-        owner_id: room.owner, room_type: room.room_type || 0
+        owner_id: room.owner, room_type: room.room_type || 1
       });
       ctx.logger.info(`[dummy] RoomInvite uid=${ctx.account.uid} -> real ${inviteeId} room=${room.id}`);
       return {};
@@ -380,7 +381,7 @@ const roomInviteHandler = {
       }
       return {};
     }
-    if (room.members.length >= (room.max_member_num || 8)) {
+    if (rooms.playingMembers(room).length >= (room.max_member_num || 8)) {
       ctx.ret = ECustomRoomErr.REACHMAXMEMBERS;
       return {};
     }
@@ -391,10 +392,10 @@ const roomInviteHandler = {
     // renders on top of an existing member).
     const perTeamCap = Math.max(1, Math.ceil((room.max_member_num || 8) / 2));
     const counts = [0, 0];
-    for (const m of room.members) counts[((m.group_id || 1) - 1) % 2] += 1;
+    for (const m of rooms.playingMembers(room)) counts[((m.group_id || 1) - 1) % 2] += 1;
     let groupId = 0; let seat = -1;
     for (const gid of (counts[0] <= counts[1] ? [1, 2] : [2, 1])) {
-      const taken = new Set(room.members
+      const taken = new Set(rooms.playingMembers(room)
         .filter((m) => (m.group_id || 1) === gid).map((m) => m.seat));
       seat = -1;
       for (let s = 0; s < perTeamCap; s += 1) if (!taken.has(s)) { seat = s; break; }

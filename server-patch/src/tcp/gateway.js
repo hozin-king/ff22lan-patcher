@@ -82,6 +82,49 @@ function register(entry) {
   sessions.set(entry.account.uid, entry);
 }
 
+/**
+ * Chat-port auto-join (layered bypass for a silent chat UI): some clients
+ * expect the server to place them in the world channel when the chat
+ * connection authenticates and never send JOIN_CHANNEL themselves — with
+ * only a JOIN-driven flow their chat global stays empty forever. If no
+ * explicit JOIN arrives shortly after chat auth, send JOIN_WORLD_CHAN_NTF
+ * + world/DM history on the chat socket. An explicit JOIN first cancels
+ * this (worldJoinedExplicit), so the normal flow is untouched.
+ * FF22_CHAT_AUTOJOIN_MS tunes the wait (default 4000; 0 disables).
+ */
+function scheduleChatAutoJoin(entry) {
+  const waitMs = process.env.FF22_CHAT_AUTOJOIN_MS != null
+    ? Number(process.env.FF22_CHAT_AUTOJOIN_MS) : 4000;
+  if (!Number.isFinite(waitMs) || waitMs <= 0) return;
+  const timer = setTimeout(() => {
+    try {
+      if (!chatSessions.has(entry.socket) || entry.worldJoinedExplicit) return;
+      const dummyChat = require('./_dummyChat');
+      const friendChat = require('./_friendChat');
+      const channelId = Number(entry.worldChannelId) || dummyChat.DEFAULT_WORLD_CHANNEL_ID;
+      entry.worldChat = true;
+      entry.worldChannelId = channelId;
+      entry.chatVia = true;
+      dummyChat.forGateway(module.exports, logger).noteWorldChannel(channelId, entry.worldLang);
+      notifyEntry(entry, dummyChat.PROTOCOL_CHANNEL, 5, 'tcp.JoinWorldChanNtf', {
+        channel_id: channelId,
+        left_talk_times_default: 999,
+        left_talk_times_fast: 999,
+        daily_msg_limit_default: 999,
+        daily_msg_limit_fast: 999,
+        enable_custom_msg: true
+      });
+      const replayed = dummyChat.replayWorldHistory(module.exports, entry);
+      const dmReplayed = friendChat.replayDmHistory(module.exports, entry);
+      logger.info(`[tcp] chat auto-join uid=${entry.account.uid} channel=${channelId} history=${replayed} dmHistory=${dmReplayed}`);
+      dummyChat.forGateway(module.exports, logger).onWorldJoin(entry.account);
+    } catch (e) {
+      logger.warn(`[tcp] chat auto-join failed uid=${entry.account && entry.account.uid}: ${e.message}`);
+    }
+  }, waitMs);
+  if (timer.unref) timer.unref();
+}
+
 function handleConnection(socket, kind = 'notify') {
   const peer = `${socket.remoteAddress}:${socket.remotePort}`;
   socket.setNoDelay(true);
@@ -89,6 +132,11 @@ function handleConnection(socket, kind = 'notify') {
 
   let buf = Buffer.alloc(0);
   let entry = null; // set once authenticated
+  // App frames that arrive before AUTH completes (e.g. a chat client that
+  // fires JOIN_CHANNEL immediately on connect) are queued and replayed in
+  // order right after auth instead of being dropped — a dropped JOIN is a
+  // dead chat UI with no error anywhere.
+  const preAuthFrames = [];
   // handleFrame awaits the DB on AUTH, so serialise per-connection processing to
   // a promise chain — otherwise a second 'data' chunk could interleave reads and
   // writes of buf/entry while the first is awaiting.
@@ -109,7 +157,19 @@ function handleConnection(socket, kind = 'notify') {
         buf = parsed.rest;
         for (const f of parsed.frames) {
           try {
+            if (!entry && f.cmd !== CMD.AUTH && f.cmd !== CMD.HEARTBEAT) {
+              if (preAuthFrames.length < 8) preAuthFrames.push(f);
+              continue;
+            }
+            const wasAuthed = !!entry;
             entry = (await handleFrame(socket, f, entry, peer, kind)) || entry;
+            if (!wasAuthed && entry && preAuthFrames.length) {
+              const pending = preAuthFrames.splice(0, preAuthFrames.length);
+              logger.info(`[tcp] replaying ${pending.length} pre-auth frame(s) uid=${entry.account.uid} kind=${kind}`);
+              for (const pf of pending) {
+                await handleFrame(socket, pf, entry, peer, kind);
+              }
+            }
           } catch (err) {
             logger.error(`[tcp] handler error (cmd=${f.cmd}) from ${peer}: ${err.stack || err}`);
           }
@@ -159,7 +219,7 @@ async function handleFrame(socket, f, entry, peer, kind = 'notify') {
     }
     const account = token ? await getRepo().getByToken(token) : null;
     if (!account) {
-      logger.warn(`[tcp] ${peer}: unknown/expired token -> closing`);
+      logger.warn(`[tcp] ${peer}: unknown/expired token (kind=${kind}) -> closing`);
       socket.destroy();
       return;
     }
@@ -184,6 +244,7 @@ async function handleFrame(socket, f, entry, peer, kind = 'notify') {
     }
     socket.write(INIT_ACK); // server init ack
     logger.info(`[tcp] authenticated${kind === 'chat' ? ' (chat)' : ''} uid=${account.uid} nickname="${account.nickname || ''}" region=${f.region} (${peer})`);
+    if (kind === 'chat') scheduleChatAutoJoin(newEntry);
     return newEntry;
   }
 

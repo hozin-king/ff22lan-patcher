@@ -23,9 +23,24 @@ if [ -f "$ROOT/classes3-patched.dex" ]; then
     echo "classes3.dex <- classes3-patched.dex"
 fi
 if [ -d "$ROOT/server-patch/src" ]; then
+    # Server lengkap (bawaan + semua perbaikan) ikut di patcher; arsipnya
+    # dipertahankan melewati regenerasi overlay di bawah.
+    FULL_ZIP=""
+    if [ -f "$ROOT/server-full/ff22server-full.zip" ]; then
+        FULL_ZIP="$ROOT/server-full/ff22server-full.zip"
+    elif [ -f "$APP_SRC/assets/patch/ff22patch/ff22server-full.zip" ]; then
+        cp "$APP_SRC/assets/patch/ff22patch/ff22server-full.zip" "$BUILD/ff22server-full.zip"
+        FULL_ZIP="$BUILD/ff22server-full.zip"
+    fi
     rm -rf "$APP_SRC/assets/patch/ff22patch"
     mkdir -p "$APP_SRC/assets/patch/ff22patch"
     cp -r "$ROOT/server-patch/src/." "$APP_SRC/assets/patch/ff22patch/"
+    if [ -n "$FULL_ZIP" ]; then
+        cp "$FULL_ZIP" "$APP_SRC/assets/patch/ff22patch/ff22server-full.zip"
+        echo "server lengkap: ff22server-full.zip ($(stat -c%s "$FULL_ZIP") byte)"
+    else
+        echo "PERINGATAN: ff22server-full.zip tidak ada, patcher hanya overlay" >&2
+    fi
     python3 - "$APP_SRC/assets/patch/ff22patch" <<'PYEOF'
 import hashlib, os, sys
 base = sys.argv[1]
@@ -33,7 +48,7 @@ rels = []
 for root, dirs, files in os.walk(base):
     for name in files:
         rel = os.path.relpath(os.path.join(root, name), base)
-        if rel != "index.txt":
+        if rel not in ("index.txt", "ff22server-full.zip"):
             rels.append(rel)
 rels.sort()
 # Manifest v2: dex PatchOverlay fail-closed memverifikasi count+size+SHA-256
@@ -69,8 +84,8 @@ echo "== aapt2 link (manifest + resources + assets) =="
     "$BUILD/res.zip" \
     --min-sdk-version 26 \
     --target-sdk-version 34 \
-    --version-code 3 \
-    --version-name 2.2.0
+    --version-code 4 \
+    --version-name 2.3.0
 
 echo "== masukkan classes.dex =="
 python3 - "$BUILD/patcher-unsigned.apk" "$BUILD/dex/classes.dex" <<'PY'

@@ -179,17 +179,30 @@ function decodeContent(typeName, bytes) {
   const joinReq = lookup('tcp.ChannelIDReq');
   const joinBytes = Buffer.from(joinReq.encode(joinReq.fromObject(
     { channel_id: 7, channel_type: 5, channel_lang: 'id' })).finish());
+  dummyChat.clearWorldHistory(); // fresh-server state: join must seed backlog
+  const framesBeforeJoin = sockChat.frames.length;
   const joinRes = await tcpRouter.dispatch({
     protocol: 18, subcmd: 3, reqData: joinBytes, account: sender,
     entry: entryChatA, connKind: 'chat', logger, gateway
   });
   assert.strictEqual(joinRes.noReply, true);
-  const joinFrame = decodeFrame(sockChat.frames[sockChat.frames.length - 1]);
-  assert.strictEqual(joinFrame.ntf.cmd, 5, 'JOIN_WORLD_CHAN_NTF');
+  const joinFrames = sockChat.frames.slice(framesBeforeJoin).map(decodeFrame);
+  const joinFrame = joinFrames.find((f) => f.ntf.cmd === 5);
+  assert.ok(joinFrame, 'JOIN_WORLD_CHAN_NTF sent');
   const joinNtf = decodeContent('tcp.JoinWorldChanNtf', joinFrame.content);
   assert.strictEqual(joinNtf.channel_id, 7);
   assert.strictEqual(joinNtf.enable_custom_msg, true);
   assert.strictEqual(entryChatA.worldChannelId, 7);
+  // history replay: seeded dummy backlog arrives right after join, on the
+  // joined channel id, so chat global is visibly alive immediately
+  const historyFrames = joinFrames.filter((f) => f.ntf.cmd === 2);
+  assert.ok(historyFrames.length >= 12, `history replayed on join, got ${historyFrames.length}`);
+  for (const hf of historyFrames) {
+    const hm = decodeContent('tcp.TextMsgReq', hf.content);
+    assert.strictEqual(hm.channel_type, 5);
+    assert.strictEqual(hm.channel_id, 7, 'history rewritten to joined channel');
+    assert.ok(dummy.isDummyPlayerId(hm.sender_id));
+  }
 
   const textReq = lookup('tcp.TextMsgReq');
   const textBytes = Buffer.from(textReq.encode(textReq.fromObject({
@@ -209,15 +222,24 @@ function decodeContent(typeName, bytes) {
   assert.strictEqual(echo.profile.nickname, 'KasReal');
   assert.strictEqual(echo.content, 'halo semua, mabar yuk');
 
-  // non-world (whisper=2) must never leak to global
+  // whisper=2 is friend DM: echoed to the sender only, never broadcast
+  // to global (full DM behaviour is covered by friend-dm-chat.test.js)
   const whisperBytes = Buffer.from(textReq.encode(textReq.fromObject(
     { channel_id: 9, channel_type: 2, content: 'rahasia' })).finish());
   const beforeW = sockChat.frames.length;
+  const beforeA = sockA.frames.length;
+  const beforeB = sockB.frames.length;
   await tcpRouter.dispatch({
     protocol: 18, subcmd: 1, reqData: whisperBytes, account: sender,
     entry: entryChatA, connKind: 'chat', logger, gateway
   });
-  assert.strictEqual(sockChat.frames.length, beforeW, 'whisper dropped, not broadcast');
+  assert.strictEqual(sockChat.frames.length, beforeW + 1, 'whisper echoed to sender');
+  assert.strictEqual(sockA.frames.length, beforeA, 'whisper not leaked to notify/global');
+  assert.strictEqual(sockB.frames.length, beforeB, 'whisper not leaked to other players');
+  const whisperEcho = decodeContent('tcp.TextMsgReq', decodeFrame(sockChat.frames[sockChat.frames.length - 1]).content);
+  assert.strictEqual(whisperEcho.channel_type, 2);
+  assert.strictEqual(whisperEcho.channel_id, 9);
+  assert.strictEqual(whisperEcho.sender_id, 10000001);
 
   gateway.sessions.clear();
   gateway.chatSessions.clear();

@@ -29,6 +29,18 @@ const LW_MODE = 43;
 const GROUP_SOLO = 0;
 const GROUP_SQUAD = 3;     // group_mode: 0 Solo, 1 Duo, 3 Squad/Quad, 5 Hexa
 const loneWolfEnabled = () => !/^(0|false|no|off)$/i.test(String(process.env.FF22_LONEWOLF || ''));
+// Extra create modes (BR/TDM/Training): mapConfigIds 1001/1024/7023 exist
+// in gamemode_and_map_config and the match/room paths pass map+mode
+// through unfiltered (Training map7/mode23 is in the mode catalogue,
+// TDM/deathmatch exists match-side). Advertising them here also puts
+// their game_modes into the client's room-list filter for the
+// Casual/League tabs, so dummy + player rooms of these modes list there.
+// Kill switch: FF22_ROOM_MODES=0 restores the CS(+LW) rule list.
+const extraModesEnabled = () => !/^(0|false|no|off)$/i.test(String(process.env.FF22_ROOM_MODES || ''));
+const BR_MODE = 1;
+const TDM_MODE = 24;
+const TRAINING_MAP = 7;
+const TRAINING_MODE = 23;
 const ROOM_TYPE_CASUAL = 1;
 const ROOM_TYPE_LEAGUE = 2;
 
@@ -40,7 +52,7 @@ function csRule(roomType) {
     game_mode: CS_MODE,
     group_mode: GROUP_SQUAD,
     members: [8, 6, 4, 2],
-    spectators: [0, 1, 2],
+    spectators: [2, 1, 0], // [0] is the default: 2, so Spectate works out of the box
     room_type: roomType,
     min_member_cnt: 2,
     enable_voice_chat: true
@@ -58,7 +70,20 @@ function lwRule(roomType) {
     game_mode: LW_MODE,
     group_mode: GROUP_SOLO,
     members: [2, 4],
-    spectators: [0, 1, 2],
+    spectators: [2, 1, 0], // [0] is the default: 2, so Spectate works out of the box
+    room_type: roomType,
+    min_member_cnt: 2,
+    enable_voice_chat: true
+  };
+}
+
+function extraRule(roomType, mapId, gameMode, members) {
+  return {
+    map_id: mapId,
+    game_mode: gameMode,
+    group_mode: GROUP_SQUAD,
+    members,
+    spectators: [2, 1, 0],
     room_type: roomType,
     min_member_cnt: 2,
     enable_voice_chat: true
@@ -96,10 +121,19 @@ function csDrop(id, roomType) {
 }
 
 async function handler(reqObj, ctx) {
+  const rules = [csRule(ROOM_TYPE_CASUAL), csRule(ROOM_TYPE_LEAGUE)];
+  if (loneWolfEnabled()) rules.push(lwRule(ROOM_TYPE_CASUAL), lwRule(ROOM_TYPE_LEAGUE));
+  if (extraModesEnabled()) {
+    for (const t of [ROOM_TYPE_CASUAL, ROOM_TYPE_LEAGUE]) {
+      rules.push(
+        extraRule(t, CS_MAP, BR_MODE, [8, 12, 24, 48]),
+        extraRule(t, CS_MAP, TDM_MODE, [8, 6, 4, 2]),
+        extraRule(t, TRAINING_MAP, TRAINING_MODE, [8, 4, 2])
+      );
+    }
+  }
   const res = {
-    room_create_rules: loneWolfEnabled()
-      ? [csRule(ROOM_TYPE_CASUAL), csRule(ROOM_TYPE_LEAGUE), lwRule(ROOM_TYPE_CASUAL), lwRule(ROOM_TYPE_LEAGUE)]
-      : [csRule(ROOM_TYPE_CASUAL), csRule(ROOM_TYPE_LEAGUE)],
+    room_create_rules: rules,
     room_create_rule_drops: [csDrop(1, ROOM_TYPE_CASUAL)]
   };
   ctx.logger.info(`[tcp] RoomCreateRule uid=${ctx.account.uid} -> ${res.room_create_rules.length} rules / ${res.room_create_rule_drops.length} drops`);

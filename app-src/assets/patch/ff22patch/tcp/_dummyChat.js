@@ -40,8 +40,17 @@ const { normalizeAccountRank } = require('../db/rank');
 // tcp.EProtocol.Proto.CHANNEL / tcp.EChannel.Proto / tcp.EChannel.ChannelType
 const PROTOCOL_CHANNEL = 18;
 const SUBCMD_TEXT_MSG_NTF = 2;
+const CHANNEL_TYPE_WHISPER = 2;
 const CHANNEL_TYPE_WORLD = 5;
 const DEFAULT_WORLD_CHANNEL_ID = 1;
+
+// World-chat history kept for the life of the server process so a player who
+// opens chat global (JOIN_CHANNEL) immediately sees a living channel instead
+// of an empty box until the next ambient slot (up to ~67s later — on device
+// that read as "chat global tidak ada/tidak tampil").
+const WORLD_HISTORY_MAX = 60;
+const WORLD_HISTORY_REPLAY = 30;
+const WORLD_SEED_BACKLOG = 12;
 
 const DEFAULT_INTERVAL_MS = 45000;
 const MIN_INTERVAL_MS = 20000;
@@ -180,7 +189,40 @@ function fillLine(text, speaker, other) {
  * Speaker: rotation order for the block, preferring a dummy whose simulated
  * presence is online at that moment (falls forward in the rotation).
  */
+// --- recruitment ("tab Rekrut") ---------------------------------------------
+// A recruit message is a world TextMsgReq carrying the recruiter's
+// group_id (the client files group_id != 0 messages under the Rekrut tab
+// with a join button; GROUP/JOIN on that id materialises the dummy
+// captain's group — see ZDummySocialTcp). Dummy chat used to send only
+// group_id=0 chatter, so the Rekrut tab was permanently empty. Every
+// third ambient slot is now a recruit post from a rotating dummy captain
+// (group_id = captain uid, joinable), and the seeded backlog contains
+// recruit posts too, so the tab is alive the moment it is opened.
+const RECRUIT_LINES = Object.freeze([
+  'rekrut squad BR, kurang 2 nih, yang aktif gas join',
+  'butuh teman mabar CS 4v4, langsung masuk grup ya',
+  'rekrut duo push rank, santai tapi kompak',
+  'squad kami kurang satu, yang mau mabar join aja',
+  'rekrut teman custom room CS, gas merapat',
+  'butuh 1 pemain lagi buat squad, join grupku ya',
+  'mabar BR ranked yuk, slot masih kosong nih',
+  'rekrut squad santai malam ini, yang on join'
+]);
+const RECRUIT_EVERY_SLOTS = 3;
+function isRecruitSlot(slot) {
+  return ((slot % RECRUIT_EVERY_SLOTS) + RECRUIT_EVERY_SLOTS) % RECRUIT_EVERY_SLOTS === RECRUIT_EVERY_SLOTS - 1;
+}
+function recruitForSlot(slot, region) {
+  const captains = roster(region).filter(
+    (a) => a.ff22_dummy_member_type === dummy.MEMBER_TYPE.CAPTAIN);
+  const pool = captains.length ? captains : roster(region);
+  const speaker = pool[hash32(Math.imul(slot + 1, 2654435761) ^ 0x9e37) % pool.length];
+  const content = RECRUIT_LINES[hash32(slot ^ 0x51ab) % RECRUIT_LINES.length];
+  return { speaker, category: 'recruit', content, groupId: Number(speaker.uid), recruit: true };
+}
+
 function ambientForSlot(slot, region) {
+  if (isRecruitSlot(slot)) return recruitForSlot(slot, region);
   const players = roster(region);
   const n = players.length;
   const block = Math.floor(slot / n);
@@ -228,23 +270,114 @@ function buildTextMsg(account, content, opts = {}) {
   return {
     sender_id: Number(account.uid),
     channel_id: Number(opts.channelId) || DEFAULT_WORLD_CHANNEL_ID,
-    channel_type: CHANNEL_TYPE_WORLD,
+    channel_type: opts.channelType != null ? Number(opts.channelType) : CHANNEL_TYPE_WORLD,
     content: String(content).slice(0, 240),
     send_at: Math.floor((opts.nowMs || Date.now()) / 1000),
-    group_id: 0,
-    msg_type: 0, // EChannel.MsgType.DEFAULT
-    extra_info: '',
+    group_id: Number(opts.groupId) || 0,
+    msg_type: Number(opts.msgType) || 0, // EChannel.MsgType.DEFAULT
+    extra_info: opts.extraInfo || '',
     profile: briefProfile(account),
     channel_lang: opts.lang || 'id'
   };
 }
 
+// --- world history -------------------------------------------------------------
+// Module-level (one gateway/host process owns chat). Every world message that
+// is actually broadcast — ambient, dummy reply, real player — is recorded
+// here exactly once at its creation point; replays never re-record.
+const worldHistoryStore = [];
+let worldSeeded = false;
+
+function recordWorldMessage(msg) {
+  if (!msg || Number(msg.channel_type) !== CHANNEL_TYPE_WORLD) return null;
+  const copy = Object.assign({}, msg, { profile: Object.assign({}, msg.profile || {}) });
+  worldHistoryStore.push(copy);
+  while (worldHistoryStore.length > WORLD_HISTORY_MAX) worldHistoryStore.shift();
+  return copy;
+}
+
+function worldHistory(limit = WORLD_HISTORY_REPLAY) {
+  return worldHistoryStore.slice(-Math.max(0, limit));
+}
+
+/**
+ * Seed a believable backlog from the deterministic ambient schedule when the
+ * server just started and no world message exists yet, so the first player
+ * to open chat global sees recent chatter (timestamps spread over the past
+ * slots) instead of an empty channel. No-op once real history exists or
+ * dummy chat is disabled.
+ */
+function seedWorldHistory(nowMs = Date.now(), region, env = process.env) {
+  if (worldSeeded || worldHistoryStore.length || !chatEnabled(env)) return 0;
+  worldSeeded = true;
+  const ivl = intervalMs(env);
+  const slot = slotForTime(nowMs, ivl);
+  let seeded = 0;
+  for (let i = WORLD_SEED_BACKLOG; i >= 1; i--) {
+    const s = slot - i;
+    const amb = ambientForSlot(s, region);
+    recordWorldMessage(buildTextMsg(amb.speaker, amb.content, {
+      nowMs: slotDueMs(s, ivl), groupId: amb.groupId || 0
+    }));
+    seeded += 1;
+  }
+  return seeded;
+}
+
+function clearWorldHistory() {
+  worldHistoryStore.length = 0;
+  worldSeeded = false;
+}
+
+/**
+ * Replay recent world history to one session entry (the joiner), rewriting
+ * channel_id/lang to the channel that entry actually joined — a client that
+ * filters by its joined channel/lang must not drop the backlog. Returns the
+ * number of messages sent.
+ */
+function replayWorldHistory(gateway, entry, opts = {}) {
+  if (!gateway || !entry || typeof gateway.notifyEntry !== 'function') return 0;
+  seedWorldHistory(opts.nowMs || Date.now(), entry.account && entry.account.region, opts.env);
+  const channelId = Number(entry.worldChannelId) || DEFAULT_WORLD_CHANNEL_ID;
+  const lang = entry.worldLang || 'id';
+  let sent = 0;
+  for (const msg of worldHistory(opts.limit || WORLD_HISTORY_REPLAY)) {
+    const copy = Object.assign({}, msg, { channel_id: channelId, channel_lang: lang });
+    if (gateway.notifyEntry(entry, PROTOCOL_CHANNEL, SUBCMD_TEXT_MSG_NTF, 'tcp.TextMsgReq', copy)) sent += 1;
+  }
+  return sent;
+}
+
 /**
  * Broadcast a world-chat message to every connected real player, exactly once
- * per account: the chat-port socket wins when present (that is the socket the
- * chat UI listens on), otherwise the notification socket. Sessions that left
- * the world channel (worldChat === false) are skipped. Returns recipient count.
+ * per account. Socket choice adapts to what the client actually does: the
+ * socket the client itself used for CHANNEL traffic (entry.chatVia, set by
+ * ChannelChat on JOIN/TEXT) wins; otherwise the chat-port socket; otherwise
+ * the notification socket. channel_id/channel_lang are rewritten per
+ * recipient to the channel that session joined, so a client filtering on
+ * its joined channel/lang does not silently drop ambient messages that were
+ * built with the default channel. Sessions that left the world channel
+ * (worldChat === false) are skipped. Returns recipient count.
  */
+function entryRank(entry, isChat) {
+  if (entry && entry.chatVia) return 3;
+  if (isChat) return 2;
+  return 1;
+}
+
+function pickEntry(gateway, uid) {
+  let best = null;
+  let bestRank = 0;
+  const consider = (entry, isChat) => {
+    if (!entry || !entry.account || Number(entry.account.uid) !== Number(uid)) return;
+    const rank = entryRank(entry, isChat);
+    if (rank > bestRank) { best = entry; bestRank = rank; }
+  };
+  if (gateway && gateway.sessions) for (const entry of gateway.sessions.values()) consider(entry, false);
+  if (gateway && gateway.chatSessions) for (const entry of gateway.chatSessions.values()) consider(entry, true);
+  return best;
+}
+
 function broadcastViaGateway(gateway, msg) {
   if (!gateway) return 0;
   const byUid = new Map();
@@ -252,18 +385,23 @@ function broadcastViaGateway(gateway, msg) {
     if (!entry || !entry.account || entry.worldChat === false) return;
     const uid = Number(entry.account.uid);
     if (!uid || dummy.isDummyPlayerId(uid)) return; // never to a dummy (none connect anyway)
+    const rank = entryRank(entry, isChat);
     const prev = byUid.get(uid);
-    if (!prev || (isChat && !prev.isChat)) byUid.set(uid, { entry, isChat });
+    if (!prev || rank > prev.rank) byUid.set(uid, { entry, rank });
   };
   if (gateway.sessions) for (const entry of gateway.sessions.values()) consider(entry, false);
   if (gateway.chatSessions) for (const entry of gateway.chatSessions.values()) consider(entry, true);
   let sent = 0;
   for (const { entry } of byUid.values()) {
+    const copy = Object.assign({}, msg, {
+      channel_id: Number(entry.worldChannelId) || msg.channel_id,
+      channel_lang: entry.worldLang || msg.channel_lang
+    });
     let ok = false;
     if (typeof gateway.notifyEntry === 'function') {
-      ok = gateway.notifyEntry(entry, PROTOCOL_CHANNEL, SUBCMD_TEXT_MSG_NTF, 'tcp.TextMsgReq', msg);
+      ok = gateway.notifyEntry(entry, PROTOCOL_CHANNEL, SUBCMD_TEXT_MSG_NTF, 'tcp.TextMsgReq', copy);
     } else if (typeof gateway.notify === 'function') {
-      ok = gateway.notify(Number(entry.account.uid), PROTOCOL_CHANNEL, SUBCMD_TEXT_MSG_NTF, 'tcp.TextMsgReq', msg);
+      ok = gateway.notify(Number(entry.account.uid), PROTOCOL_CHANNEL, SUBCMD_TEXT_MSG_NTF, 'tcp.TextMsgReq', copy);
     }
     if (ok) sent += 1;
   }
@@ -392,7 +530,9 @@ function createDummyChat(deps = {}) {
   const env = deps.env || process.env;
   let lastSlotSent = null;
   let lastReplyAt = 0;
+  let lastAmbientAt = 0;
   const lastReplyBySender = new Map();
+  const lastJoinBurstByUid = new Map();
   let timer = null;
 
   function tick() {
@@ -402,11 +542,46 @@ function createDummyChat(deps = {}) {
     const slot = slotForTime(t, ivl);
     if (slot === lastSlotSent || t < slotDueMs(slot, ivl)) return 0;
     lastSlotSent = slot; // mark even if nobody is online: never burst-catch-up
-    const { speaker, category, content } = ambientForSlot(slot);
-    const msg = buildTextMsg(speaker, content, { nowMs: t, channelId: state.channelId, lang: state.lang });
+    const { speaker, category, content, groupId } = ambientForSlot(slot);
+    const msg = buildTextMsg(speaker, content, {
+      nowMs: t, channelId: state.channelId, lang: state.lang, groupId: groupId || 0
+    });
     const sent = broadcast(msg) || 0;
-    if (sent > 0) logger.info(`[dummy-chat] slot=${slot} ${speaker.nickname} (${category}) -> ${sent} player(s): ${content}`);
+    if (sent > 0) {
+      lastAmbientAt = t;
+      recordWorldMessage(msg);
+      logger.info(`[dummy-chat] slot=${slot} ${speaker.nickname} (${category}) -> ${sent} player(s): ${content}`);
+    }
     return sent;
+  }
+
+  // A player just opened chat global: if the channel has been quiet, one
+  // dummy speaks within a few seconds so the channel visibly lives (history
+  // replay alone can look frozen). Rate-limited per account and globally.
+  function onWorldJoin(account) {
+    if (!chatEnabled(env) || !hostEnabled(env) || typeof broadcast !== 'function') return null;
+    if (!account || dummy.isDummyPlayerId(account.uid)) return null;
+    const t = now();
+    if (t - lastAmbientAt < 20000) return null;
+    if (t - (lastJoinBurstByUid.get(Number(account.uid)) || 0) < 60000) return null;
+    lastJoinBurstByUid.set(Number(account.uid), t);
+    lastAmbientAt = t; // reserve the slot so joins cannot farm bursts
+    const slot = slotForTime(t, intervalMs(env));
+    const { speaker, category, content, groupId } = ambientForSlot(slot + 7919, account.region);
+    const delay = 2000 + (hash32(slot ^ Number(account.uid)) % 3000); // 2–5s
+    const handle = setTimeoutFn(() => {
+      if (!chatEnabled(env)) return;
+      const msg = buildTextMsg(speaker, content, {
+        nowMs: now(), channelId: state.channelId, lang: state.lang, groupId: groupId || 0
+      });
+      const sent = broadcast(msg) || 0;
+      if (sent > 0) {
+        recordWorldMessage(msg);
+        logger.info(`[dummy-chat] join-burst ${speaker.nickname} (${category}) -> ${sent}: ${content}`);
+      }
+    }, delay);
+    if (handle && typeof handle.unref === 'function') handle.unref();
+    return { speaker, category, content, delay };
   }
 
   const state = { channelId: DEFAULT_WORLD_CHANNEL_ID, lang: 'id' };
@@ -435,7 +610,10 @@ function createDummyChat(deps = {}) {
         nowMs: now(), channelId: state.channelId, lang: state.lang
       });
       const sent = broadcast(msg) || 0;
-      if (sent > 0) logger.info(`[dummy-chat] reply ${plan.speaker.nickname} (${plan.intent}) -> ${sent}: ${plan.content}`);
+      if (sent > 0) {
+        recordWorldMessage(msg);
+        logger.info(`[dummy-chat] reply ${plan.speaker.nickname} (${plan.intent}) -> ${sent}: ${plan.content}`);
+      }
     }, delay);
     if (handle && typeof handle.unref === 'function') handle.unref();
     return plan;
@@ -450,7 +628,7 @@ function createDummyChat(deps = {}) {
   }
   function stop() { if (timer) { clearInterval(timer); timer = null; } }
 
-  return { tick, onPlayerMessage, noteWorldChannel, start, stop, state };
+  return { tick, onPlayerMessage, onWorldJoin, noteWorldChannel, start, stop, state };
 }
 
 // Process-wide singleton bound to the gateway (host process only).
@@ -471,8 +649,16 @@ function forGateway(gateway, logger) {
 module.exports = {
   PROTOCOL_CHANNEL,
   SUBCMD_TEXT_MSG_NTF,
+  CHANNEL_TYPE_WHISPER,
   CHANNEL_TYPE_WORLD,
   DEFAULT_WORLD_CHANNEL_ID,
+  WORLD_HISTORY_MAX,
+  recordWorldMessage,
+  worldHistory,
+  seedWorldHistory,
+  clearWorldHistory,
+  replayWorldHistory,
+  pickEntry,
   AMBIENT,
   REPLIES,
   chatEnabled,
@@ -481,6 +667,9 @@ module.exports = {
   hash32,
   permutation,
   ambientForSlot,
+  recruitForSlot,
+  isRecruitSlot,
+  RECRUIT_LINES,
   slotForTime,
   slotDueMs,
   briefProfile,

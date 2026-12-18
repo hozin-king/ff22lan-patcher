@@ -19,15 +19,38 @@ const matchmaker = require('../matchmaker');
 const fleet = require('../fleet');
 const { getBus } = require('../../bus/instance');
 const { getRepo } = require('../../db/repo');
+const roomops = require('../_roomops');
+const dummy = require('../../handlers/_dummy');
 
-const MATCH_SECRET = '00112233445566778899aabbccddeeff'; // 16-byte TEA key; must match the match server (main.go secretHex)
-const ROOM_MATCH_MODE = 3; // GameFacade.GameServerMatchMode 3 = CUSTOM ROOM (IsCustomRoom); NOT 6 (ranked CS)
+const ROOM_MATCH_MODE = roomops.ROOM_MATCH_MODE; // 3 = CUSTOM ROOM (IsCustomRoom); NOT 6 (ranked CS)
 
 async function handler(reqObj, ctx) {
   return rooms.runOp(ctx, async () => {
+    // Dummy-owned room (joined as spectator, or the real owner left): a
+    // dummy has no session to press START, so the first real member or
+    // spectator who asks takes ownership and starts. Without this the
+    // room could be entered but never played ("tidak bisa main/jalan").
+    if (dummy.enabled()) {
+      const peek = await rooms.get(reqObj.room_id);
+      if (peek && dummy.isDummyPlayerId(peek.owner)
+          && peek.members.some((m) => Number(m.account_id) === Number(ctx.account.uid))) {
+        peek.owner = Number(ctx.account.uid);
+        const bus0 = getBus();
+        if (bus0) await bus0.hset('rooms', String(peek.id), JSON.stringify(peek));
+        ctx.logger.info(`[dummy] room=${peek.id} ownership -> uid=${ctx.account.uid} (start)`);
+      }
+    }
     const { room } = await rooms.startMatch(ctx.account.uid, reqObj.room_id);
     const matchId = await matchmaker.nextMatchId();
-    const serverAddr = fleet.pickServer() || matchmaker.staticAddr();
+    const serverAddr = fleet.pickServer() || matchmaker.staticAddr(ctx.localAddress);
+    // Remember the running match on the room record so a spectator who
+    // enters mid-match can be handed off immediately (see _roomops).
+    room.last_match_id = matchId;
+    room.last_server_addr = serverAddr;
+    try {
+      const bus0 = getBus();
+      if (bus0) await bus0.hset('rooms', String(room.id), JSON.stringify(room));
+    } catch (e) { ctx.logger.warn(`[room] start record match=${matchId}: ${e.message}`); }
 
     // Decode the host's settings and hand them to the match server via Redis (match:<id>:settings),
     // so it applies the round count / HP / economy / shop / flags for THIS match. Best-effort: the
@@ -79,39 +102,32 @@ async function handler(reqObj, ctx) {
       ctx.logger.warn(`[room] start settings write match=${matchId}: ${e.message}`);
     }
 
+    let handedOff = 0; let dummySkipped = 0;
     for (const m of room.members) {
       if (!m.account_id) continue;
+      if (dummy.enabled() && dummy.isDummyPlayerId(m.account_id)) { dummySkipped += 1; continue; }
       // the host is ctx.account (fresh); look the others up for their cosmetics.
-      const account = m.account_id === Number(ctx.account.uid)
+      let account = m.account_id === Number(ctx.account.uid)
         ? ctx.account
         : await getRepo().getById(m.account_id).catch(() => null);
-      if (!account) { ctx.logger.warn(`[room] start uid=${m.account_id} not found — skipping their handoff`); continue; }
-      // Pass the member's room team (group_id 1/2) so the match server puts them on the host-arranged
-      // team (deterministic faction), instead of balance-filling by non-deterministic UDP arrival order.
-      const prepareToken = matchmaker.buildPrepareToken(account, matchId, m.group_id || 0, { map_id: room.map_id, game_mode: room.game_mode, match_mode: ROOM_MATCH_MODE, difficulty: 0 });
-      rooms.pushToAccount(m.account_id, ECustomRoom.MATCHMAKINGSUSS_NTF, 'MatchmakingSussNtf', {
-        match_id: matchId,
-        server_addr: serverAddr,
-        secret: MATCH_SECRET,
-        prepare_token: prepareToken,
-        sleep_ms: 1,
-        map_id: room.map_id,
-        game_mode: room.game_mode,
-        group_mode: room.group_mode,
-        match_mode: ROOM_MATCH_MODE,
-        // Night/dawn visual style: the client reads MatchmakingSussNtf.level_visual_style into
-        // GameFacade.LevelVisualStyle (OnMsgHasLatestGameInfo @0x1b68c04); bit 0 = night, which
-        // SceneGraphics reads to enable the global BRNIGHT_ON shader keyword (world darkening).
-        // NOTE: this ONLY darkens the world — the SKYBOX is owned by the client's EnvWeather
-        // controller (per-map night weather preset), which no server field can drive on a generic
-        // CS map, so the skybox stays daytime unless the map itself ships a night preset.
-        level_visual_style: room.level_visual_style || 0,
-        difficulty: 0,
-        use_cache: false,
-        first_login: false
-      });
+      if (!account) {
+        // Repo miss must not strand a seated player in the lobby while
+        // everyone else launches: hand off from the room member record.
+        account = {
+          uid: m.account_id, account_id: m.account_id,
+          nickname: m.nickname || 'Player', region: ctx.account.region,
+          rank: m.rank || 0,
+          selected_items: { head_pic: m.head_pic || 0, banner_id: m.banner_id || 0 }
+        };
+        ctx.logger.warn(`[room] start uid=${m.account_id} repo miss — handoff from room record`);
+      }
+      // Playing members AND spectators get the handoff (spectators carry
+      // role=2 in their token; see _roomops.pushSuss). Dummy members have
+      // no account/session — the match server fills their seats with bots.
+      roomops.pushSuss(account, room, matchId, serverAddr, m);
+      handedOff += 1;
     }
-    ctx.logger.info(`[room] START match=${matchId} room=${room.id} -> ${serverAddr} players=${room.members.length}`);
+    ctx.logger.info(`[room] START match=${matchId} room=${room.id} type=${room.room_type} mode=${room.game_mode} map=${room.map_id} -> ${serverAddr} handoff=${handedOff} dummySkipped=${dummySkipped}`);
     return null; // START(11) reply is a client no-op; the suss(16) pushes drive the launch
   });
 }

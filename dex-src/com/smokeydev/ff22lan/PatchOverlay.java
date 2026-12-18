@@ -17,6 +17,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * Applies the server overlay files shipped by FF22 Patcher on top of the
@@ -46,6 +48,9 @@ import java.util.Set;
 final class PatchOverlay {
     private static final String TAG = "FF22Patch";
     private static final String MANIFEST_ASSET = "ff22patch/index.txt";
+    /** Complete merged server (built-in + all fixes) shipped by the patcher. */
+    private static final String FULL_SERVER_ASSET = "ff22patch/ff22server-full.zip";
+    private static final String FULL_MANIFEST_ENTRY = ".ff22server-full-manifest.txt";
     private static final String STATE_FILE = ".ff22patch-state.txt";
     private static final String BACKUP_DIR = ".ff22patch-backup";
     private static final String TMP_SUFFIX = ".ff22tmp";
@@ -124,12 +129,188 @@ final class PatchOverlay {
      *         heals a tree left mid-commit by an earlier failure.
      */
     static void apply(final Context context, File serverDir) throws IOException {
-        int count = apply(new AssetSource() {
+        AssetSource assets = new AssetSource() {
             @Override public InputStream open(String path) throws IOException {
                 return context.getAssets().open(path);
             }
-        }, serverDir);
+        };
+        // Complete merged server first: heals any missing/different file of
+        // the built-in server. Only files that are missing or whose hash
+        // differs are written; identical files are left untouched.
+        int healed = applyFullServer(assets, serverDir);
+        if (healed >= 0) {
+            Log.i(TAG, "full server merged: " + healed + " file(s) written "
+                    + "(missing/different only)");
+        }
+        int count = apply(assets, serverDir);
         Log.i(TAG, "server overlay applied+verified: " + count + " files");
+    }
+
+    /**
+     * Extracts from the complete merged server archive
+     * ({@code ff22patch/ff22server-full.zip}) only the files that are
+     * missing from {@code serverDir} or differ from the archive manifest
+     * (size + SHA-256). Identical files are never rewritten. Reserved
+     * runtime files (.env, .unpacked, overlay state/backup) are never
+     * touched. Returns the number of files written, or -1 when the
+     * archive is not shipped (older patch). Fail-closed on a corrupt
+     * archive/manifest or any write/verify failure.
+     */
+    static int applyFullServer(AssetSource assets, File serverDir) throws IOException {
+        if (serverDir == null || !serverDir.isDirectory()) {
+            throw new IOException("server dir missing: " + serverDir);
+        }
+        File root = serverDir.getCanonicalFile();
+        Map<String, Entry> manifest;
+        try {
+            manifest = readFullManifest(assets);
+        } catch (IOException e) {
+            // Archive not shipped: overlay-only patch, keep old behaviour.
+            if (e.getMessage() != null && e.getMessage().startsWith("full server absent")) {
+                return -1;
+            }
+            throw e;
+        }
+        // Decide what is needed: missing or different on disk.
+        Map<String, Entry> needed = new HashMap<String, Entry>();
+        for (Entry e : manifest.values()) {
+            File dst = resolveInside(root, e.dst);
+            if (!dst.isFile() || dst.length() != e.size
+                    || !sha256(dst).equals(e.sha256)) {
+                needed.put(e.dst, e);
+            }
+        }
+        if (needed.isEmpty()) return 0;
+        // Stream the archive once, writing only the needed entries,
+        // each verified against the manifest before its atomic rename.
+        int written = 0;
+        InputStream raw = assets.open(FULL_SERVER_ASSET);
+        try (ZipInputStream zis = new ZipInputStream(raw)) {
+            ZipEntry ze;
+            while ((ze = zis.getNextEntry()) != null) {
+                String name = ze.getName();
+                Entry e = needed.get(name);
+                if (e == null || ze.isDirectory()) {
+                    zis.closeEntry();
+                    continue;
+                }
+                File dst = resolveInside(root, e.dst);
+                File parent = dst.getParentFile();
+                if (parent == null) throw new IOException("full server dst has no parent: " + e.dst);
+                if (!parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+                    throw new IOException("cannot create full server directory: " + parent);
+                }
+                resolveInside(root, e.dst);
+                File tmp = new File(parent, dst.getName() + TMP_SUFFIX);
+                if (tmp.exists() && !tmp.delete()) {
+                    throw new IOException("cannot clear stale temp file: " + tmp);
+                }
+                MessageDigest digest = newDigest();
+                long count = 0;
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = zis.read(buf)) != -1) {
+                        fos.write(buf, 0, n);
+                        digest.update(buf, 0, n);
+                        count += n;
+                    }
+                    fos.flush();
+                    fos.getFD().sync();
+                } catch (IOException | RuntimeException ex) {
+                    tmp.delete();
+                    throw ex;
+                }
+                if (count != e.size || !hex(digest.digest()).equals(e.sha256)) {
+                    tmp.delete();
+                    throw new IOException("full server entry corrupt: " + e.dst);
+                }
+                if (!tmp.renameTo(dst)) {
+                    tmp.delete();
+                    throw new IOException("atomic rename failed: " + tmp + " -> " + dst);
+                }
+                needed.remove(name);
+                written++;
+                zis.closeEntry();
+            }
+        }
+        if (!needed.isEmpty()) {
+            throw new IOException("full server archive missing " + needed.size()
+                    + " manifest entries, first: " + needed.keySet().iterator().next());
+        }
+        return written;
+    }
+
+    private static Map<String, Entry> readFullManifest(AssetSource assets) throws IOException {
+        InputStream raw;
+        try {
+            raw = assets.open(FULL_SERVER_ASSET);
+        } catch (IOException e) {
+            throw new IOException("full server absent: " + e.getMessage(), e);
+        }
+        Map<String, Entry> entries = new HashMap<String, Entry>();
+        int declaredCount = -1;
+        boolean found = false;
+        try (ZipInputStream zis = new ZipInputStream(raw)) {
+            ZipEntry ze;
+            while ((ze = zis.getNextEntry()) != null) {
+                if (!FULL_MANIFEST_ENTRY.equals(ze.getName())) {
+                    zis.closeEntry();
+                    continue;
+                }
+                found = true;
+                BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(zis, "UTF-8"));
+                String line;
+                int lineNo = 0;
+                while ((line = reader.readLine()) != null) {
+                    lineNo++;
+                    line = line.trim();
+                    if (line.isEmpty()) continue;
+                    if (line.startsWith("#")) {
+                        if (line.contains("ff22server-full")) {
+                            declaredCount = parseDeclaredCount(line);
+                        }
+                        continue;
+                    }
+                    String[] parts = line.split("\\|", -1);
+                    if (parts.length != 3) {
+                        throw new IOException("malformed full server manifest line "
+                                + lineNo + ": " + line);
+                    }
+                    String dst = parts[0].trim();
+                    long size;
+                    try {
+                        size = Long.parseLong(parts[1].trim());
+                    } catch (NumberFormatException ex) {
+                        throw new IOException("malformed full server manifest line "
+                                + lineNo + ": " + line);
+                    }
+                    String sha = parts[2].trim().toLowerCase();
+                    if (size < 0 || !isSha256Hex(sha)) {
+                        throw new IOException("malformed full server manifest line "
+                                + lineNo + ": " + line);
+                    }
+                    checkRelativePath(dst, "full server dst");
+                    if (dst.equals(STATE_FILE) || dst.startsWith(BACKUP_DIR + "/")
+                            || dst.equals(".env") || dst.equals(".unpacked")
+                            || dst.equals(FULL_MANIFEST_ENTRY)) {
+                        throw new IOException(
+                                "full server destination collides with reserved file: " + dst);
+                    }
+                    if (entries.put(dst, new Entry(dst, dst, size, sha)) != null) {
+                        throw new IOException("duplicate full server entry: " + dst);
+                    }
+                }
+                break;
+            }
+        }
+        if (!found) throw new IOException("full server manifest missing in archive");
+        if (declaredCount < 0 || entries.size() != declaredCount) {
+            throw new IOException("full server manifest count mismatch: header="
+                    + declaredCount + " parsed=" + entries.size());
+        }
+        return entries;
     }
 
     static int apply(AssetSource assets, File serverDir) throws IOException {

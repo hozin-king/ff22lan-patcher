@@ -2,9 +2,9 @@
 
 // ROOM / ROOMLIST (RoomListReq -> RoomListRes). Returns the WAITING rooms as RoomBasicInfo.
 // FF22_DUMMY overlay: deterministic dummy custom rooms (BR/CS/TDM/Training/
-// Lone Wolf) are merged into the list so it always looks populated; a dummy
+// League/Pet Mania/Pet Rumble) are merged into the list; a dummy
 // room that a real player already joined appears once, as the real record.
-// req.game_modes filters both real and dummy rooms when given.
+// req room_type/room_tab_type/game_modes filter both real and dummy rooms.
 const { EProtocol, ECustomRoom } = require('../protocol');
 const rooms = require('../rooms');
 const dummy = require('../../handlers/_dummy');
