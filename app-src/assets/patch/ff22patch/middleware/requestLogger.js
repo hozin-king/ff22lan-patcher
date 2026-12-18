@@ -26,11 +26,12 @@ module.exports = function applyRequestLogger(app) {
     const id = requestSeq;
     req.ff22RequestId = id;
     const remote = (req.socket && req.socket.remoteAddress) || req.ip || undefined;
+    const url = fullLog.redactString(req.originalUrl || req.url || '');
 
     fullLog.debug('http', 'http.start', {
       id,
       method: req.method,
-      url: fullLog.redactString(req.originalUrl || req.url || ''),
+      url,
       remote,
       contentLength: req.headers && req.headers['content-length'],
       userAgent: req.headers && req.headers['user-agent']
@@ -41,7 +42,6 @@ module.exports = function applyRequestLogger(app) {
       if (logged) return;
       logged = true;
       const elapsedMs = Number((performance.now() - start).toFixed(2));
-      const url = fullLog.redactString(req.originalUrl || req.url || '');
 
       logger.info(
         `[http] ${String(req.method).padEnd(6)} ${url} -> ${res.statusCode} (${elapsedMs}ms)` +
@@ -56,7 +56,10 @@ module.exports = function applyRequestLogger(app) {
         elapsedMs,
         remote,
         endpoint: req.endpointName,
-        reqType: req.reqTypeName
+        reqType: req.reqTypeName,
+        resType: req.resTypeName,
+        uid: req.ff22Uid,
+        resBytes: req.ff22ResBytes
       };
       // Protobuf game routes: router meng-AES-dekripsi + protobuf-decode body
       // dan menempelkan objek terdekode. Catat OBJEK itu (teredaksi) — bukan

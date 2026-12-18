@@ -340,8 +340,8 @@ async function handleApp(socket, entry, protocol, payload, kind = 'notify') {
   }
   const resCmd = result.resCmd != null ? result.resCmd : subcmd;
   sendNotify(socket, entry.account.uid, protocol, result.ret || 0, resCmd, content);
-  logger.info(`[tcp] uid=${entry.account.uid} -> ${result.resType || 'MessageNotify'} ` +
-    `(protocol=${protocol} cmd=${resCmd} ret=${result.ret || 0}, ${content.length}B)`);
+  // Tanpa log per respons: tcp.dispatch.response sudah mencatat
+  // uid/protocol/cmd/resType/elapsed + req/res.
 }
 
 // Wrap `content` in a MessageNotify and send it as a framed, AES-encrypted

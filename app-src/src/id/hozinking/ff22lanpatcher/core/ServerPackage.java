@@ -98,20 +98,23 @@ public final class ServerPackage {
     /** Generasi cache sesudah delta-v4; delta kumulatif juga berlaku padanya. */
     public static final String ALT4_BASE_MANIFEST_SHA256 =
             "162411779e75b8443ebe12c682aa08b656ca233999f19f89c969a374a342cbcb";
+    /** Generasi cache sesudah delta-v5; delta kumulatif juga berlaku padanya. */
+    public static final String ALT5_BASE_MANIFEST_SHA256 =
+            "c40a128ed41e5dba47a6430498a26d07cf7f1b64a0ab2040caa3a0ad6fc2d31c";
     /** Manifest hasil akhir yang harus dipakai patch. */
     public static final String TARGET_MANIFEST_SHA256 =
-            "c40a128ed41e5dba47a6430498a26d07cf7f1b64a0ab2040caa3a0ad6fc2d31c";
+            "987e0f365cae8b91c3788fc328ba1fb1b4448c9e9c0940971a445e5a012af41f";
 
-    // --- Paket delta kecil (tag delta-v5, kumulatif dari basis server-v3) ---
+    // --- Paket delta kecil (tag delta-v6, kumulatif dari basis server-v3) ---
     // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v3
     // --also-base <target delta-v1> --also-base <target delta-v2>
     // (41 berkas overlay; terbitkan SEBELUM patcher).
     public static final String DELTA_DOWNLOAD_URL =
             "https://github.com/hozin-king/ff22lan-patcher/releases/download/"
-                    + "delta-v5/ff22server-delta.zip";
-    public static final long DELTA_EXPECTED_SIZE = 195242L;
+                    + "delta-v6/ff22server-delta.zip";
+    public static final long DELTA_EXPECTED_SIZE = 385533L;
     public static final String DELTA_EXPECTED_SHA256 =
-            "1accb38d012eaf5cae35ca0df3432d13d7c291e37c63ac15efe0a85d69636444";
+            "36a3bb9f9d718c9480e4cda534f8597bdd0c335b30fab0053f690919014e3840";
     /**
      * True hanya bila server generasi basis tidak kompatibel dengan
      * patcher ini (mis. protokol berubah): delta gagal = Patch berhenti
@@ -160,7 +163,7 @@ public final class ServerPackage {
         c.baseManifestSha256 = BASE_MANIFEST_SHA256;
         c.altBaseManifestSha256 = new String[] {
                 ALT_BASE_MANIFEST_SHA256, ALT2_BASE_MANIFEST_SHA256, ALT3_BASE_MANIFEST_SHA256,
-                ALT4_BASE_MANIFEST_SHA256 };
+                ALT4_BASE_MANIFEST_SHA256, ALT5_BASE_MANIFEST_SHA256 };
         c.targetManifestSha256 = TARGET_MANIFEST_SHA256;
         c.deltaUrl = DELTA_DOWNLOAD_URL;
         c.deltaSize = DELTA_EXPECTED_SIZE;

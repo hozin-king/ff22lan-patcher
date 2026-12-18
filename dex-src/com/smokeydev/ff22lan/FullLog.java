@@ -10,6 +10,7 @@ import android.os.Environment;
 import android.os.Process;
 import android.provider.MediaStore;
 import android.util.Log;
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
@@ -23,10 +24,8 @@ import java.io.StringWriter;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
@@ -60,10 +59,20 @@ import java.util.regex.Pattern;
  *       otherwise) and skips tag {@code FF22Full}, so there is no echo
  *       loop; existing {@code Log.*} lines (FF22Boot/FF22Match/Unity/...)
  *       land in the file exactly once, redacted.</li>
- *   <li>Heartbeat every 10 s: listening/bound state of the known ports
- *       (from /proc/net, no probing connections), match/node process pids
- *       found by cmdline marker (cmdlines themselves are never logged),
- *       RSS, thread count, log sizes and mirror state.</li>
+ *   <li>Heartbeat every 10 s, kept light: known ports by loopback socket
+ *       probe (cached 60 s once all up; /proc/net is SELinux-denied on
+ *       device and only floods avc noise), embedded Node reported as
+ *       {@code node=[embedded:<own pid>]} once bootstrap logged
+ *       {@code bootstrap.node.started} (it runs in this process, so a
+ *       /proc cmdline scan can never find it), match pid from its pidfile
+ *       only, RSS, thread count, log sizes, logcat filter counters and
+ *       mirror state. No full /proc scan.</li>
+ *   <li>Device logcat noise (Gralloc/TurboSched/libc property/avc
+ *       proc_net/chromium seed) is dropped before redaction/formatting/
+ *       locking; FF22*, YOUME and E/Unity lines are always kept.</li>
+ *   <li>Light by design: 8 KiB buffers, flush batched at 2 s (stage and
+ *       W/E flush immediately), mirror synced as raw bytes with a reused
+ *       buffer and a per-flush cap, one shared date formatter.</li>
  * </ul>
  *
  * All entry points are fail-soft: logging must never crash the game.
@@ -74,10 +83,16 @@ public final class FullLog {
     private static final String MIRROR_RELATIVE_PATH = "Download/FF22LAN";
     private static final long MAX_BYTES = 8L * 1024 * 1024;
     private static final int KEEP_ROTATED = 3;
-    private static final int PRE_INIT_CAP = 1000;
+    private static final int PRE_INIT_CAP = 512;
     private static final int MAX_LINE_CHARS = 8000;
     private static final long HEARTBEAT_MS = 10000;
-    private static final long FLUSH_INTERVAL_MS = 500;
+    /** Batch flushes: stage/W/E still flush at once via flush()/write(). */
+    private static final long FLUSH_INTERVAL_MS = 2000;
+    private static final int IO_BUFFER_BYTES = 8192;
+    /** Bound LOCK hold time when the mirror has a big backlog to copy. */
+    private static final long MIRROR_SYNC_CAP_BYTES = 256L * 1024;
+    /** Once every port is up, re-probe at most once a minute. */
+    private static final long PORT_PROBE_CACHE_MS = 60000;
     private static final int[] TCP_PORTS = {3000, 3001, 3002, 5000, 10200, 10300};
     private static final int[] UDP_PORTS = {10100};
 
@@ -95,12 +110,29 @@ public final class FullLog {
     private static long primaryBytes = 0;
     private static Uri mirrorUri;
     private static File mirrorFile; // pre-API29 direct file mirror
-    private static BufferedWriter mirrorWriter;
+    private static BufferedOutputStream mirrorOut;
     private static String mirrorState = "not-tried";
     private static long lastMirrorAttemptMs = 0;
     private static long lastFlushMs = 0;
     private static long mirrorOffset = 0;
     private static boolean threadsStarted = false;
+    /** Reused mirror-copy buffer; only touched under LOCK. */
+    private static final byte[] SYNC_BUFFER = new byte[IO_BUFFER_BYTES];
+    /** Shared formatter; only used under LOCK (format/timestamp callers). */
+    private static final SimpleDateFormat DATE_FORMAT =
+            new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US);
+    static { DATE_FORMAT.setTimeZone(TimeZone.getDefault()); }
+    /** Node is embedded in this process: true once bootstrap says so. */
+    private static volatile boolean embeddedNodeStarted = false;
+    // Logcat filter accounting (capture thread writes, heartbeat reads):
+    // raw bytes in vs bytes kept after the noise filter.
+    private static final AtomicLong LOGCAT_IN_BYTES = new AtomicLong(0);
+    private static final AtomicLong LOGCAT_KEPT_BYTES = new AtomicLong(0);
+    private static final AtomicLong LOGCAT_DROPPED_COUNT = new AtomicLong(0);
+    private static final AtomicLong LOGCAT_DROPPED_BYTES = new AtomicLong(0);
+    private static String portProbeCache = null;
+    private static long lastPortProbeMs = 0;
+    private static boolean portsAllUp = false;
 
     private FullLog() {}
 
@@ -122,7 +154,11 @@ public final class FullLog {
                 primaryBytes = primaryFile.length();
                 initialized = true;
                 openMirrorLocked(true);
-                mirrorOffset = 0;
+                // Mirror = this session only, under the same fixed name.
+                // Copying the whole primary history (up to 8 MiB) into a
+                // freshly truncated mirror every start was pure IO/lag;
+                // history stays in the primary + rotations.
+                mirrorOffset = primaryBytes;
                 // Buffered pre-init lines first, in seq order.
                 for (String line : PRE_INIT) writeLineLocked(line, false);
                 PRE_INIT.clear();
@@ -183,11 +219,35 @@ public final class FullLog {
         synchronized (LOCK) { flushLocked(); }
     }
 
+    /**
+     * Node runs embedded in this very process (NodeRunner), so there is
+     * no separate node pid to find in /proc - the old cmdline scan
+     * excluded our own pid and therefore always reported node=[] while
+     * Node was up. The honest signal is bootstrap's own stage marker,
+     * which passes through here. Package-private for desktop tests.
+     */
+    static void noteNodeSignal(String text) {
+        if (text == null) return;
+        if (text.contains("stage=bootstrap.node.started")) {
+            embeddedNodeStarted = true;
+        } else if (text.contains("stage=bootstrap.node.stopped")
+                || text.contains("stage=bootstrap.node.exited")
+                || text.contains("stage=bootstrap.node.failed")) {
+            embeddedNodeStarted = false;
+        }
+    }
+
+    /** Heartbeat node field: own pid, labelled embedded, or empty. */
+    static String nodeLabel(boolean started, int pid) {
+        return started ? "[embedded:" + pid + "]" : "[]";
+    }
+
     // ------------------------------------------------------------- writing
 
     private static void write(String level, String tag, String msg, Throwable th) {
         try {
             String text = msg == null ? "" : msg;
+            noteNodeSignal(text);
             if (th != null) text = text + "\n" + stackTrace(th);
             synchronized (LOCK) {
                 // Format (and assign seq) under LOCK: file order == seq order.
@@ -199,7 +259,12 @@ public final class FullLog {
                     }
                     PRE_INIT.add(line);
                 } else {
-                    writeLineLocked(line, true);
+                    // Echo only stage markers and W/E to logcat: routine
+                    // I/D (incl. the 10 s heartbeat) would just be read
+                    // back and discarded by the capture thread.
+                    boolean emit = "E".equals(level) || "W".equals(level)
+                            || text.startsWith("stage=");
+                    writeLineLocked(line, emit);
                     if ("E".equals(level) || "W".equals(level)) flushLocked();
                 }
             }
@@ -236,7 +301,7 @@ public final class FullLog {
         lastFlushMs = System.currentTimeMillis();
         try { if (primaryWriter != null) primaryWriter.flush(); } catch (Throwable ignored) {}
         syncMirrorLocked();
-        try { if (mirrorWriter != null) mirrorWriter.flush(); } catch (Throwable ignored) {}
+        try { if (mirrorOut != null) mirrorOut.flush(); } catch (Throwable ignored) {}
     }
 
     /**
@@ -246,11 +311,16 @@ public final class FullLog {
      * Node/match hilang dari Download yang dikirim Kas.
      */
     private static void syncMirrorLocked() {
-        if (mirrorWriter == null || primaryFile == null) return;
+        if (mirrorOut == null || primaryFile == null) return;
         try {
             long len = primaryFile.length();
             if (len < mirrorOffset) mirrorOffset = 0;
             if (len == mirrorOffset) return;
+            // Raw byte copy with a reused buffer: no UTF-8 decode/encode
+            // round-trip, no 64 KiB allocation per flush. Capped per
+            // flush so a big backlog cannot hold LOCK (and stall game
+            // threads logging a stage) - the rest follows next flush.
+            long budget = Math.min(len - mirrorOffset, MIRROR_SYNC_CAP_BYTES);
             java.io.FileInputStream in = new java.io.FileInputStream(primaryFile);
             try {
                 long skipped = 0;
@@ -259,11 +329,13 @@ public final class FullLog {
                     if (n <= 0) break;
                     skipped += n;
                 }
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    mirrorWriter.write(new String(buf, 0, n, "UTF-8"));
+                while (budget > 0) {
+                    int want = (int) Math.min(SYNC_BUFFER.length, budget);
+                    int n = in.read(SYNC_BUFFER, 0, want);
+                    if (n <= 0) break;
+                    mirrorOut.write(SYNC_BUFFER, 0, n);
                     mirrorOffset += n;
+                    budget -= n;
                 }
             } finally { in.close(); }
         } catch (Throwable th) {
@@ -289,10 +361,9 @@ public final class FullLog {
                 + " " + level + "/" + tag + ": " + clean;
     }
 
+    /** Caller holds LOCK (DATE_FORMAT is not thread-safe). */
     private static String timestamp() {
-        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US);
-        f.setTimeZone(TimeZone.getDefault());
-        return f.format(new Date());
+        return DATE_FORMAT.format(new Date());
     }
 
     private static long elapsedMs() {
@@ -318,7 +389,7 @@ public final class FullLog {
 
     private static BufferedWriter openAppend(File file) throws Exception {
         return new BufferedWriter(new OutputStreamWriter(
-                new FileOutputStream(file, true), "UTF-8"), 32768);
+                new FileOutputStream(file, true), "UTF-8"), IO_BUFFER_BYTES);
     }
 
     private static void rotateIfOversizedLocked() {
@@ -388,55 +459,95 @@ public final class FullLog {
         }
     }
 
+    // Set by findMirrorUri for the entry it returns.
+    private static String mirrorFoundName = null;
+    private static boolean mirrorFoundOwn = false;
+
     private static void openMirrorMediaStoreLocked(boolean truncate) throws Exception {
         ContentResolver resolver = appContext.getContentResolver();
-        Uri uri = truncate ? mirrorUri : findMirrorUri(resolver);
+        // Always look for the existing entry first, truncate included.
+        // The old truncate path skipped the lookup (mirrorUri is null at
+        // process start) and inserted a brand-new entry every session,
+        // which MediaStore deduped to "ff22-full.log (1).txt", "(2)"...
+        Uri uri = mirrorUri != null ? mirrorUri : findMirrorUri(resolver);
         if (uri == null) {
             createMirrorEntryLocked(resolver);
+            if (truncate) mirrorOffset = 0;
             return;
         }
         mirrorUri = uri;
+        if (mirrorFoundOwn && mirrorFoundName != null
+                && !FILE_NAME.equals(mirrorFoundName)) {
+            // Our own entry got a deduped name in an earlier session:
+            // reclaim the fixed name if it is free now. If a foreign
+            // ff22-full.log still blocks it, keep reusing this entry -
+            // stable name, no new "(N)" duplicate every session.
+            try {
+                ContentValues rename = new ContentValues();
+                rename.put(MediaStore.MediaColumns.DISPLAY_NAME, FILE_NAME);
+                if (resolver.update(uri, rename, null, null) > 0) {
+                    // Verify: provider may dedupe to another variant.
+                    mirrorFoundName = displayName(resolver, uri);
+                }
+            } catch (Throwable ignored) {}
+        }
         boolean overSized = !truncate && sizeOf(resolver, uri) > MAX_BYTES;
         OutputStream out;
         try {
             out = resolver.openOutputStream(uri, (truncate || overSized) ? "wt" : "wa");
         } catch (Throwable th) {
-            if (truncate) throw th;
-            // Existing entry we cannot append to (e.g. owned by a previous
-            // install): create our own entry instead of retrying the same
-            // uri (which would loop).
+            if (mirrorFoundOwn) throw th; // ours: retry later, never duplicate
+            // Foreign entry we cannot write (e.g. copied in by hand):
+            // create our own once; later sessions find and reuse it.
             mirrorUri = null;
             createMirrorEntryLocked(resolver);
+            if (truncate) mirrorOffset = 0;
             return;
         }
         if (out == null) throw new IllegalStateException("MediaStore open returned null");
-        mirrorWriter = new BufferedWriter(new OutputStreamWriter(out, "UTF-8"), 32768);
-        mirrorState = "mediastore:" + MIRROR_RELATIVE_PATH + "/" + displayName(resolver, uri)
+        mirrorOut = new BufferedOutputStream(out, IO_BUFFER_BYTES);
+        if (truncate || overSized) mirrorOffset = 0;
+        mirrorState = "mediastore:" + MIRROR_RELATIVE_PATH + "/"
+                + (mirrorFoundName != null ? mirrorFoundName
+                        : displayName(resolver, uri))
                 + ((truncate || overSized) ? " (truncated)" : " (append)");
     }
 
     private static void createMirrorEntryLocked(ContentResolver resolver) throws Exception {
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, FILE_NAME);
-        values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        // No MIME_TYPE: "text/plain" made MediaProvider append ".txt"
+        // to the .log name on device; let it infer from the extension.
         values.put(MediaStore.MediaColumns.RELATIVE_PATH, MIRROR_RELATIVE_PATH);
         values.put(MediaStore.MediaColumns.IS_PENDING, Integer.valueOf(1));
         Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
         if (uri == null) throw new IllegalStateException("MediaStore insert returned null");
         mirrorUri = uri;
+        mirrorFoundOwn = true;
         OutputStream out = resolver.openOutputStream(uri, "wt");
         if (out == null) throw new IllegalStateException("MediaStore open returned null");
-        mirrorWriter = new BufferedWriter(new OutputStreamWriter(out, "UTF-8"), 32768);
+        mirrorOut = new BufferedOutputStream(out, IO_BUFFER_BYTES);
         // Publish immediately; the open stream stays valid.
         try {
             ContentValues done = new ContentValues();
             done.put(MediaStore.MediaColumns.IS_PENDING, Integer.valueOf(0));
             resolver.update(uri, done, null, null);
         } catch (Throwable ignored) {}
-        mirrorState = "mediastore:" + MIRROR_RELATIVE_PATH + "/" + displayName(resolver, uri);
+        mirrorFoundName = displayName(resolver, uri);
+        mirrorState = "mediastore:" + MIRROR_RELATIVE_PATH + "/" + mirrorFoundName;
+    }
+
+    /** Fixed name, or a MediaStore-deduped variant of it. Test hook. */
+    static boolean isMirrorDisplayName(String name) {
+        return name != null && (name.equals(FILE_NAME)
+                || name.startsWith(FILE_NAME + " (")
+                || name.equals(FILE_NAME + ".txt")
+                || name.startsWith("ff22-full ("));
     }
 
     private static Uri findMirrorUri(ContentResolver resolver) {
+        mirrorFoundName = null;
+        mirrorFoundOwn = false;
         Cursor cursor = null;
         try {
             String[] projection = {
@@ -444,24 +555,36 @@ public final class FullLog {
                     MediaStore.MediaColumns.DISPLAY_NAME,
                     MediaStore.MediaColumns.RELATIVE_PATH,
                     MediaStore.MediaColumns.OWNER_PACKAGE_NAME};
+            // Prefix query so deduped variants ("ff22-full.log (1).txt")
+            // are found and reused instead of spawning the next number.
             cursor = resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    projection, MediaStore.MediaColumns.DISPLAY_NAME + "=?",
-                    new String[]{FILE_NAME}, null);
+                    projection, MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?",
+                    new String[]{"ff22-full%"}, null);
             if (cursor == null) return null;
             String pkg = safePackage(appContext);
-            Uri fallback = null;
+            Uri best = null;
+            int bestRank = Integer.MAX_VALUE;
             while (cursor.moveToNext()) {
                 String rel = getString(cursor, MediaStore.MediaColumns.RELATIVE_PATH);
-                if (rel == null || !rel.startsWith(MIRROR_RELATIVE_PATH)) continue;
+                if (rel == null || !(rel.equals(MIRROR_RELATIVE_PATH)
+                        || rel.startsWith(MIRROR_RELATIVE_PATH + "/"))) continue;
+                String name = getString(cursor, MediaStore.MediaColumns.DISPLAY_NAME);
+                if (!isMirrorDisplayName(name)) continue;
+                boolean own = pkg.equals(
+                        getString(cursor, MediaStore.MediaColumns.OWNER_PACKAGE_NAME));
+                // Own exact > own variant > foreign exact > foreign variant.
+                int rank = (own ? 0 : 2) + (FILE_NAME.equals(name) ? 0 : 1);
+                if (rank >= bestRank) continue;
                 long id = cursor.getLong(
                         cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID));
-                Uri uri = Uri.withAppendedPath(
+                best = Uri.withAppendedPath(
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI, String.valueOf(id));
-                String owner = getString(cursor, MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
-                if (pkg.equals(owner)) return uri; // ours: appendable
-                if (fallback == null) fallback = uri;
+                bestRank = rank;
+                mirrorFoundName = name;
+                mirrorFoundOwn = own;
+                if (rank == 0) break;
             }
-            return fallback;
+            return best;
         } catch (Throwable ignored) {
             return null;
         } finally {
@@ -524,23 +647,25 @@ public final class FullLog {
         }
         mirrorFile = new File(dir, FILE_NAME);
         boolean overSized = !truncate && mirrorFile.length() > MAX_BYTES;
-        mirrorWriter = new BufferedWriter(new OutputStreamWriter(
-                new FileOutputStream(mirrorFile, !(truncate || overSized)), "UTF-8"), 32768);
+        mirrorOut = new BufferedOutputStream(
+                new FileOutputStream(mirrorFile, !(truncate || overSized)),
+                IO_BUFFER_BYTES);
+        if (truncate || overSized) mirrorOffset = 0;
         mirrorState = "file:" + mirrorFile.getAbsolutePath()
                 + ((truncate || overSized) ? " (truncated)" : " (append)");
     }
 
     private static void truncateMirrorLocked() {
-        if (mirrorWriter == null && mirrorUri == null && mirrorFile == null) return;
+        if (mirrorOut == null && mirrorUri == null && mirrorFile == null) return;
         closeMirrorLocked();
         openMirrorLocked(true);
     }
 
     private static void closeMirrorLocked() {
-        if (mirrorWriter != null) {
-            try { mirrorWriter.flush(); } catch (Throwable ignored) {}
-            try { mirrorWriter.close(); } catch (Throwable ignored) {}
-            mirrorWriter = null;
+        if (mirrorOut != null) {
+            try { mirrorOut.flush(); } catch (Throwable ignored) {}
+            try { mirrorOut.close(); } catch (Throwable ignored) {}
+            mirrorOut = null;
         }
     }
 
@@ -636,7 +761,8 @@ public final class FullLog {
                 }
                 proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
                 BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(proc.getInputStream(), "UTF-8"));
+                        new InputStreamReader(proc.getInputStream(), "UTF-8"),
+                        IO_BUFFER_BYTES);
                 String line;
                 while ((line = reader.readLine()) != null) {
                     handleLogcatLine(line);
@@ -673,6 +799,47 @@ public final class FullLog {
         }
     }
 
+    /**
+     * Device noise that flooded the log (~516 KB/90 s on Kas's device)
+     * and carries no FF22 signal. Checked before redaction, formatting
+     * and LOCK, so dropped lines cost almost nothing. Keep-list wins
+     * over every noise rule: FF22* tags, YOUME anywhere, E/F Unity.
+     * Package-private for desktop tests.
+     */
+    static boolean isLogcatNoise(String level, String tag, String msg) {
+        if (tag == null) tag = "";
+        if (msg == null) msg = "";
+        if (tag.startsWith("FF22")) return false;
+        if ("Unity".equals(tag) && ("E".equals(level) || "F".equals(level))) {
+            return false;
+        }
+        if (tag.contains("YOUME") || msg.contains("YOUME")) return false;
+        if (containsIgnoreCase(tag, "gralloc")) return true;
+        if (containsIgnoreCase(tag, "turbosched")) return true;
+        if ("libc".equals(tag) && containsIgnoreCase(msg, "property")) return true;
+        if (msg.contains("avc:") && (msg.contains("proc_net")
+                || msg.contains("proc/net"))) return true;
+        if (containsIgnoreCase(tag, "chromium")
+                && containsIgnoreCase(msg, "seed")) return true;
+        if (msg.contains("variations_seed")) return true;
+        return false;
+    }
+
+    /** Allocation-free case-insensitive contains (needle is lowercase). */
+    private static boolean containsIgnoreCase(String text, String needleLower) {
+        int max = text.length() - needleLower.length();
+        for (int i = 0; i <= max; i++) {
+            int j = 0;
+            while (j < needleLower.length()
+                    && Character.toLowerCase(text.charAt(i + j))
+                            == needleLower.charAt(j)) {
+                j++;
+            }
+            if (j == needleLower.length()) return true;
+        }
+        return false;
+    }
+
     private static void handleLogcatLine(String line) {
         Matcher m = THREADTIME.matcher(line);
         if (!m.matches()) return;
@@ -688,6 +855,15 @@ public final class FullLog {
         String tag = m.group(5).trim();
         if (TAG.equals(tag)) return; // skip FF22Full: no echo loop
         String level = m.group(4);
+        String msg = m.group(6);
+        LOGCAT_IN_BYTES.addAndGet(line.length() + 1L);
+        if (isLogcatNoise(level, tag, msg)) {
+            LOGCAT_DROPPED_COUNT.incrementAndGet();
+            LOGCAT_DROPPED_BYTES.addAndGet(line.length() + 1L);
+            return;
+        }
+        LOGCAT_KEPT_BYTES.addAndGet(line.length() + 1L);
+        noteNodeSignal(msg);
         // Write directly (not via write()) so the original logcat
         // time/tid survive and nothing is re-emitted to logcat.
         synchronized (LOCK) {
@@ -699,7 +875,7 @@ public final class FullLog {
                 + " tid=" + tid
                 + " thread=logcat"
                 + " " + level + "/" + tag + ": [logcat " + m.group(1) + "] "
-                + truncate(redact(m.group(6)));
+                + truncate(redact(msg));
             writeLineLocked(formatted, false);
         }
     }
@@ -724,48 +900,84 @@ public final class FullLog {
     private static void heartbeatOnce() {
         // Retry a failed mirror at most once a minute.
         synchronized (LOCK) {
-            if (initialized && mirrorWriter == null
+            if (initialized && mirrorOut == null
                     && System.currentTimeMillis() - lastMirrorAttemptMs >= 60000) {
                 openMirrorLocked(true);
-                mirrorOffset = 0;
                 writeLineLocked(format("I", TAG, "mirror retry state=" + mirrorState), true);
             }
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append("heartbeat ports");
-        Set<Integer> tcpListen = listeningPorts("/proc/net/tcp", true);
-        tcpListen.addAll(listeningPorts("/proc/net/tcp6", true));
-        Set<Integer> udpBound = listeningPorts("/proc/net/udp", false);
-        udpBound.addAll(listeningPorts("/proc/net/udp6", false));
-        for (int port : TCP_PORTS) {
-            boolean up = tcpListen.contains(Integer.valueOf(port))
-                    || tcpConnectable(port);
-            sb.append(" tcp").append(port).append('=')
-              .append(up ? "LISTEN" : "-");
+        // Light heartbeat: no /proc/net reads (SELinux-denied on device,
+        // they only produced the avc proc_net noise) and no full /proc
+        // cmdline scan (hundreds of files every 10 s). Ports come from
+        // the loopback socket probe, cached while everything is up;
+        // match from its pidfile; node is embedded in this process.
+        long primaryLen = primaryFile == null ? primaryBytes : primaryFile.length();
+        // Node/match append to the primary directly, so the tracked
+        // byte count drifts low; resync it so rotation stays honest.
+        synchronized (LOCK) {
+            if (primaryLen > primaryBytes) primaryBytes = primaryLen;
         }
-        for (int port : UDP_PORTS) {
-            boolean up = udpBound.contains(Integer.valueOf(port))
-                    || udpBoundProbe(port);
-            sb.append(" udp").append(port).append('=')
-              .append(up ? "BOUND" : "-");
-        }
-        String[] procs = markerPids();
-        sb.append(" procs match=").append(procs[0])
-          .append(" node=").append(procs[1])
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("heartbeat ports").append(portProbe())
+          .append(" procs match=").append(matchPidLabel())
+          .append(" node=").append(nodeLabel(embeddedNodeStarted, PID))
           .append(" rssKb=").append(selfRssKb())
           .append(" threads=").append(Thread.activeCount())
-          .append(" primaryBytes=").append(primaryBytes)
+          .append(" primaryBytes=").append(primaryLen)
+          .append(" lcIn=").append(LOGCAT_IN_BYTES.get())
+          .append(" lcKept=").append(LOGCAT_KEPT_BYTES.get())
+          .append(" lcDrop=").append(LOGCAT_DROPPED_COUNT.get())
+          .append('/').append(LOGCAT_DROPPED_BYTES.get())
           .append(" mirror=").append(mirrorState);
         write("I", TAG, sb.toString(), null);
         flush();
     }
 
-    /** /proc/net ditolak SELinux di perangkat Kas: probe soket nyata. */
+    /**
+     * " tcp3000=LISTEN ... udp10100=BOUND" by real loopback probe
+     * (already the mechanism since the socket-probe change; /proc/net
+     * never worked on device). While any port is down it probes every
+     * heartbeat - that is when the signal matters; once all are up the
+     * result is cached for a minute so the game servers are not poked
+     * with a fresh connection every 10 s.
+     */
+    private static String portProbe() {
+        long now = System.currentTimeMillis();
+        if (portProbeCache != null && portsAllUp
+                && now - lastPortProbeMs < PORT_PROBE_CACHE_MS) {
+            return portProbeCache;
+        }
+        StringBuilder sb = new StringBuilder(128);
+        boolean allUp = true;
+        for (int port : TCP_PORTS) {
+            boolean up = tcpConnectable(port);
+            allUp &= up;
+            sb.append(" tcp").append(port).append('=')
+              .append(up ? "LISTEN" : "-");
+        }
+        for (int port : UDP_PORTS) {
+            boolean up = udpBoundProbe(port);
+            allUp &= up;
+            sb.append(" udp").append(port).append('=')
+              .append(up ? "BOUND" : "-");
+        }
+        portProbeCache = sb.toString();
+        lastPortProbeMs = now;
+        portsAllUp = allUp;
+        return portProbeCache;
+    }
+
+    /** /proc/net ditolak SELinux di perangkat Kas: probe soket nyata.
+     *  IPv6 loopback fallback in case a server bound ::1 only. */
     private static boolean tcpConnectable(int port) {
+        return tcpConnectable("127.0.0.1", port) || tcpConnectable("::1", port);
+    }
+
+    private static boolean tcpConnectable(String host, int port) {
         java.net.Socket sock = null;
         try {
             sock = new java.net.Socket();
-            sock.connect(new java.net.InetSocketAddress("127.0.0.1", port), 250);
+            sock.connect(new java.net.InetSocketAddress(host, port), 300);
             return true;
         } catch (Throwable th) {
             return false;
@@ -788,67 +1000,45 @@ public final class FullLog {
         }
     }
 
-    /** Local ports in LISTEN (tcp) / bound (udp) from /proc/net. */
-    private static Set<Integer> listeningPorts(String path, boolean tcp) {
-        Set<Integer> ports = new HashSet<Integer>();
-        BufferedReader reader = null;
+    /**
+     * Match pid from the supervisor pidfile (one small file), verified
+     * against that single /proc entry - no scan of every process.
+     * Cmdlines themselves are never logged.
+     */
+    private static String matchPidLabel() {
         try {
-            reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(path), "UTF-8"));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                String[] f = line.trim().split("\\s+");
-                // f[1]=local IP:PORT(hex) f[3]=state (0A=LISTEN)
-                if (f.length <= 3) continue;
-                int colon = f[1].lastIndexOf(':');
-                if (colon < 0) continue;
-                if (tcp && !"0A".equalsIgnoreCase(f[3])) continue;
-                try {
-                    ports.add(Integer.valueOf(
-                            Integer.parseInt(f[1].substring(colon + 1), 16)));
-                } catch (NumberFormatException ignored) {}
-            }
+            if (appContext == null) return "[]";
+            File pidFile = new File(appContext.getFilesDir(),
+                    "ff22server/matchserver.pid");
+            String text = readSmallFile(pidFile);
+            if (text == null) return "[]";
+            int pid = Integer.parseInt(text.trim());
+            if (pid <= 0 || !new File("/proc/" + pid).isDirectory()) return "[]";
+            String cmdline = readCmdline(new File("/proc/" + pid + "/cmdline"));
+            // Unreadable cmdline (SELinux) still counts: pidfile + live
+            // pid. A readable cmdline without the marker means the pid
+            // was recycled - report honestly as down.
+            if (cmdline != null && !cmdline.contains("libmatchserver")) return "[]";
+            return "[" + pid + "]";
         } catch (Throwable ignored) {
+            return "[]";
+        }
+    }
+
+    private static String readSmallFile(File file) {
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(file);
+            byte[] buf = new byte[64];
+            int n = in.read(buf);
+            return n <= 0 ? null : new String(buf, 0, n, "UTF-8");
+        } catch (Throwable ignored) {
+            return null;
         } finally {
-            if (reader != null) {
-                try { reader.close(); } catch (Throwable ignored) {}
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignored) {}
             }
         }
-        return ports;
-    }
-
-    /** [matchPids, nodePids] by cmdline marker, one /proc pass.
-     *  Cmdlines themselves are never logged. */
-    private static String[] markerPids() {
-        StringBuilder match = new StringBuilder("[");
-        StringBuilder node = new StringBuilder("[");
-        try {
-            File[] procs = new File("/proc").listFiles();
-            if (procs != null) {
-                for (File proc : procs) {
-                    String name = proc.getName();
-                    if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
-                    int pid;
-                    try { pid = Integer.parseInt(name); }
-                    catch (NumberFormatException e) { continue; }
-                    if (pid == PID) continue;
-                    String cmdline = readCmdline(new File(proc, "cmdline"));
-                    if (cmdline == null) continue;
-                    if (cmdline.contains("libmatchserver.so")) {
-                        appendPid(match, pid);
-                    } else if (cmdline.contains("ff22server")) {
-                        appendPid(node, pid);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return new String[]{match.append(']').toString(),
-                node.append(']').toString()};
-    }
-
-    private static void appendPid(StringBuilder sb, int pid) {
-        if (sb.length() > 1) sb.append(',');
-        sb.append(pid);
     }
 
     private static String readCmdline(File cmdline) {

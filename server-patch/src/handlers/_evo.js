@@ -39,7 +39,7 @@
  *     92401..94517): unlock-all never granted them.
  */
 
-const path = require('path');
+const itemsCatalog = require('./_items');
 
 const EVOLUTION_STONE_ID = 808000001;
 const UPGRADE_STONE_COST = 1;
@@ -52,13 +52,8 @@ const EVO_ID_RE = /^907(\d)9(\d{2})([01])([1-8])$/;
 let cachedChains = null;
 
 function loadItemIds() {
-  const raw = require(path.join(__dirname, '..', '..', 'config', 'items.json')).items;
-  const ids = new Set();
-  for (const item of raw) {
-    const id = Number(item && item.id);
-    if (Number.isFinite(id) && id > 0) ids.add(id);
-  }
-  return ids;
+  // Katalog kompak bersama (lazy, tanpa require cache items.json).
+  return itemsCatalog.allIds();
 }
 
 /**

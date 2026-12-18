@@ -37,9 +37,7 @@ function load() {
     for (const m of Array.isArray(mod) ? mod : [mod]) {
       if (m && typeof m.handler === 'function' && m.protocol != null && m.subcmd != null) {
         register(m.protocol, m.subcmd, m.handler, { reqType: m.reqType, resType: m.resType, resCmd: m.resCmd });
-        fullLog.debug('tcp', 'tcp.route.registered', {
-          file, protocol: m.protocol, subcmd: m.subcmd, reqType: m.reqType, resType: m.resType
-        });
+        // Tanpa debug per route saat bootstrap; ringkasan di bawah tetap.
       } else {
         logger.warn(`[tcp] handler module ${file} missing protocol/subcmd/handler`);
       }
@@ -80,15 +78,17 @@ async function dispatch(ctx) {
         fullLog.warn('tcp', 'tcp.dispatch.unknown-reqtype', { ...base, reqType: r.reqType });
       }
     }
-    fullLog.debug('tcp', 'tcp.dispatch.request', {
-      ...base, reqType: r.reqType, resType: r.resType, req: reqObj
-    });
     const resObj = await r.fn(reqObj, ctx);
     const elapsedMs = Number((performance.now() - started).toFixed(2));
+    // Satu baris log per pesan (req+res sekaligus): dulu dispatch.request
+    // (debug) + dispatch.response (info) + baris gateway = 3 appendFileSync
+    // dan req/res di-stringify terpisah di jalur panas TCP.
     // A handler that returns null/undefined is fire-and-forget (no reply). An empty
     // object still replies (e.g. STOP_NTF has empty content).
     if (resObj === null || resObj === undefined) {
-      fullLog.info('tcp', 'tcp.dispatch.no-reply', { ...base, reqType: r.reqType, elapsedMs });
+      fullLog.info('tcp', 'tcp.dispatch.no-reply', {
+        ...base, reqType: r.reqType, resType: r.resType, elapsedMs, req: reqObj
+      });
       return { noReply: true };
     }
     // resCmd defaults to the request sub-command; handlers whose reply routes under
@@ -96,7 +96,7 @@ async function dispatch(ctx) {
     const resCmd = r.resCmd != null ? r.resCmd : ctx.subcmd;
     fullLog.info('tcp', 'tcp.dispatch.response', {
       ...base, reqType: r.reqType, resType: r.resType, resCmd,
-      ret: ctx.ret || 0, elapsedMs, res: resObj
+      ret: ctx.ret || 0, elapsedMs, req: reqObj, res: resObj
     });
     return {
       resType: r.resType,

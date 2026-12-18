@@ -98,9 +98,8 @@ function loadHandlers() {
         reqType: entry.reqType,
         resType: entry.resType
       });
-      fullLog.debug('protocol', 'protocol.handler.registered', {
-        file, endpoint: entry.endpoint, reqType: entry.reqType, resType: entry.resType
-      });
+      // Tanpa debug per handler: ±100 appendFileSync saat bootstrap;
+      // ringkasan protocol.handlers.loaded di bawah tetap ada.
       return true;
     }
     return false;
@@ -179,7 +178,7 @@ function createProtocolRouter({ filter, lan = false } = {}) {
       // (login server owns AUTH_COMMANDS, main server owns the rest). Anything it
       // doesn't own falls through so a sibling route / 404 handles it.
       if (filter && !filter(cmd)) {
-        fullLog.debug('protocol', 'protocol.request.filtered-out', { cmd, lan, remote });
+        // Tanpa log di sini: http.finish tetap mencatat request ini.
         return next();
       }
 
@@ -210,10 +209,8 @@ function createProtocolRouter({ filter, lan = false } = {}) {
       try { json = raw ? JSON.parse(raw) : {}; } catch (e) { json = { _raw: raw }; }
       req.decodedRequest = json;
       req.endpointName = cmd;
-      logger.info(`[router] ${cmd} (plaintext JSON) -> 200 ack`);
-      fullLog.info('protocol', 'protocol.plaintext.ack', {
-        cmd, remote, bodyBytes: raw.length, elapsedMs: elapsedMs(), req: json
-      });
+      // Tanpa baris log khusus: telemetri plaintext bisa sangat sering dan
+      // http.finish sudah mencatat endpoint + req JSON + elapsed.
       return res.status(200).type('application/octet-stream').end();
     }
 
@@ -266,14 +263,10 @@ function createProtocolRouter({ filter, lan = false } = {}) {
         return res.status(401).type('text/plain').end();
       }
 
-      logger.info(`[router] current request: reqType=${reqTypeName}, resType=${resTypeName}, endpoint=${cmd}`);
-      fullLog.debug('protocol', 'protocol.request.decoded', {
-        cmd, reqType: reqTypeName, resType: resTypeName, lan, remote,
-        bodyBytes: rawBody.length, plainBytes: plain.length,
-        public: isPublicEndpoint(cmd), hasHandler: Boolean(handler),
-        // reqObj teredaksi penuh oleh fullLog (token dsb. tidak tertulis).
-        req: reqObj
-      });
+      // Tanpa baris log per request di sini: http.finish (requestLogger)
+      // sudah mencatat endpoint/reqType/resType/uid/resBytes/elapsed +
+      // req/res teredaksi sekali. Dulu req+res di-stringify+direduksi
+      // 2x dan ada 4 appendFileSync ekstra per request di jalur panas.
 
       // Expose the decoded request so the request logger can print it as JSON
       // (instead of the raw AES'd Buffer). reqTypeName helps interpret it.
@@ -284,6 +277,7 @@ function createProtocolRouter({ filter, lan = false } = {}) {
         req.decodedRequest = reqObj;
       }
       req.reqTypeName = reqTypeName;
+      req.resTypeName = resTypeName;
       req.endpointName = cmd;
 
       // 2) Bearer-token auth for non-public endpoints (plus optional session hydration for LoginGetSplash).
@@ -330,14 +324,10 @@ function createProtocolRouter({ filter, lan = false } = {}) {
         }
       };
 
+      if (account) req.ff22Uid = account.uid;
       let resObj;
       if (handler) {
-        fullLog.debug('protocol', 'protocol.handler.start', {
-          cmd, uid: account && account.uid, reqType: reqTypeName, resType: resTypeName
-        });
         resObj = await handler.fn(reqObj, ctx);
-      } else {
-        fullLog.debug('protocol', 'protocol.handler.stub-default', { cmd, resType: resTypeName });
       }
       // Persist the authenticated account if the handler mutated it, then tell the TCP
       // gateway (a different process) so it refreshes its cached snapshot — the
@@ -358,22 +348,16 @@ function createProtocolRouter({ filter, lan = false } = {}) {
       // 404 so the client opens the register screen). If it already responded,
       // don't try to encode/send again.
       if (res.headersSent) {
-        fullLog.info('protocol', 'protocol.response.direct', {
-          cmd, uid: account && account.uid, status: res.statusCode, elapsedMs: elapsedMs()
-        });
+        // http.finish mencatat status/elapsed/endpoint/uid request ini.
         return;
       }
       if (resObj === undefined || resObj === null) resObj = {};
+      // Respons login LAN memuat token sesi: jangan dicatat walau teredaksi.
       req.decodedResponse = lan && LAN_LOGIN_ENDPOINTS.has(cmd) ? undefined : resObj;
 
       // 4) Encode + transport wrap (responses are plaintext protobuf).
       const resBytes = sendEncoded(res, resTypeName, resObj);
-      fullLog.info('protocol', 'protocol.response.encoded', {
-        cmd, uid: account && account.uid, reqType: reqTypeName, resType: resTypeName,
-        resBytes, elapsedMs: elapsedMs(),
-        // Respons login LAN memuat token sesi: jangan dicatat walau teredaksi.
-        res: lan && LAN_LOGIN_ENDPOINTS.has(cmd) ? '<login response: tidak dicatat>' : resObj
-      });
+      req.ff22ResBytes = resBytes;
       return resBytes;
     } catch (err) {
       logger.error(`[router] ${cmd} failed: ${err.stack || err.message}`);

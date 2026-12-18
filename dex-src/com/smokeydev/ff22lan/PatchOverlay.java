@@ -2,6 +2,7 @@ package com.smokeydev.ff22lan;
 
 import android.content.Context;
 import android.util.Log;
+import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
@@ -51,6 +52,13 @@ final class PatchOverlay {
     /** Complete merged server (built-in + all fixes) shipped by the patcher. */
     private static final String FULL_SERVER_ASSET = "ff22patch/ff22server-full.zip";
     private static final String FULL_MANIFEST_ENTRY = ".ff22server-full-manifest.txt";
+    /** Cache marker: fingerprint of the full-server manifest last fully
+     *  hash-verified/healed on this tree. While it matches the shipped
+     *  manifest, a launch only checks existence+size per file instead of
+     *  hashing thousands of files; missing/size-different files are still
+     *  healed from the archive (hash-verified on write), and a missing or
+     *  mismatching marker falls back to hashing everything. */
+    private static final String FULL_STATE_FILE = ".ff22server-full-state.txt";
     private static final String STATE_FILE = ".ff22patch-state.txt";
     private static final String BACKUP_DIR = ".ff22patch-backup";
     private static final String TMP_SUFFIX = ".ff22tmp";
@@ -156,20 +164,27 @@ final class PatchOverlay {
      * Extracts from the complete merged server archive
      * ({@code ff22patch/ff22server-full.zip}) only the files that are
      * missing from {@code serverDir} or differ from the archive manifest
-     * (size + SHA-256). Identical files are never rewritten. Reserved
-     * runtime files (.env, .unpacked, overlay state/backup) are never
-     * touched. Returns the number of files written, or -1 when the
-     * archive is not shipped (older patch). Fail-closed on a corrupt
-     * archive/manifest or any write/verify failure.
+     * (size + SHA-256). Identical files are never rewritten, and overlay
+     * destinations are excluded entirely (the overlay merge right after
+     * owns them; healing them here would flap every launch). When the
+     * cache marker ({@link #FULL_STATE_FILE}) matches this manifest,
+     * present files are checked by existence+size only instead of
+     * hashing the whole tree; missing/size-different files are still
+     * healed hash-verified, and a missing/mismatching marker hashes
+     * everything. Reserved runtime files (.env, .unpacked, overlay
+     * state/backup) are never touched. Returns the number of files
+     * written, or -1 when the archive is not shipped (older patch).
+     * Fail-closed on a corrupt archive/manifest or any write/verify
+     * failure.
      */
     static int applyFullServer(AssetSource assets, File serverDir) throws IOException {
         if (serverDir == null || !serverDir.isDirectory()) {
             throw new IOException("server dir missing: " + serverDir);
         }
         File root = serverDir.getCanonicalFile();
-        Map<String, Entry> manifest;
+        FullManifest full;
         try {
-            manifest = readFullManifest(assets);
+            full = readFullManifest(assets);
         } catch (IOException e) {
             // Archive not shipped: overlay-only patch, keep old behaviour.
             if (e.getMessage() != null && e.getMessage().startsWith("full server absent")) {
@@ -177,23 +192,70 @@ final class PatchOverlay {
             }
             throw e;
         }
+        List<Entry> manifest = full.entries;
+        // Overlay destinations are owned by the overlay merge that runs
+        // right after this: their on-disk content intentionally differs
+        // from the full manifest, so healing them here would only be
+        // overwritten again by the overlay (and vice versa every launch).
+        // Previous-overlay destinations are excluded too: stale cleanup
+        // restores/deletes them in the same launch, and it invalidates
+        // the cache marker so the next launch hash-heals whatever remains.
+        Set<String> overlayDst = overlayDestinations(assets, root);
+        // Marker hit = this exact manifest was already hash-verified or
+        // healed on this tree: existence+size is enough, no re-hashing
+        // thousands of files. Marker absent/mismatching = hash every
+        // size-matching file (fail-closed), then write the marker.
+        boolean markerHit = fullMarkerMatches(root, manifest.size(), full.fingerprint);
         // Decide what is needed: missing or different on disk.
         Map<String, Entry> needed = new HashMap<String, Entry>();
-        for (Entry e : manifest.values()) {
-            File dst = resolveInside(root, e.dst);
+        int excluded = 0;
+        // Canonical containment is checked once per parent directory
+        // (thousands of files share a few hundred dirs; a canonical
+        // realpath per file dominated the scan). Writes below still
+        // re-check the full destination path before renaming into it.
+        Set<String> checkedDirs = new HashSet<String>();
+        String lastCheckedDir = null;
+        for (Entry e : manifest) {
+            if (overlayDst.contains(e.dst)) {
+                excluded++;
+                continue;
+            }
+            File dst;
+            if (lastCheckedDir != null
+                    && e.dst.length() > lastCheckedDir.length()
+                    && e.dst.regionMatches(0, lastCheckedDir, 0, lastCheckedDir.length())
+                    && e.dst.charAt(lastCheckedDir.length()) == '/'
+                    && e.dst.indexOf('/', lastCheckedDir.length() + 1) < 0) {
+                dst = new File(root, e.dst); // same parent as previous entry
+            } else {
+                int slash = e.dst.lastIndexOf('/');
+                String dir = slash < 0 ? "" : e.dst.substring(0, slash);
+                if (checkedDirs.contains(dir)) {
+                    dst = new File(root, e.dst);
+                } else {
+                    dst = resolveInside(root, e.dst);
+                    checkedDirs.add(dir);
+                }
+                lastCheckedDir = dir;
+            }
             if (!dst.isFile() || dst.length() != e.size
-                    || !sha256(dst).equals(e.sha256)) {
+                    || (!markerHit && !sha256(dst).equals(e.sha256))) {
                 needed.put(e.dst, e);
             }
         }
         FullLog.stage(TAG, "overlay.fullServer.manifest",
-                "entries=" + manifest.size() + " needed=" + needed.size());
-        if (needed.isEmpty()) return 0;
+                "entries=" + manifest.size() + " needed=" + needed.size()
+                        + " excludedOverlay=" + excluded
+                        + " marker=" + (markerHit ? "hit" : "miss"));
+        if (needed.isEmpty()) {
+            if (!markerHit) writeFullMarker(root, manifest.size(), full.fingerprint);
+            return 0;
+        }
         // Stream the archive once, writing only the needed entries,
         // each verified against the manifest before its atomic rename.
         int written = 0;
         InputStream raw = assets.open(FULL_SERVER_ASSET);
-        try (ZipInputStream zis = new ZipInputStream(raw)) {
+        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw, 65536))) {
             ZipEntry ze;
             while ((ze = zis.getNextEntry()) != null) {
                 String name = ze.getName();
@@ -216,7 +278,7 @@ final class PatchOverlay {
                 MessageDigest digest = newDigest();
                 long count = 0;
                 try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                    byte[] buf = new byte[16384];
+                    byte[] buf = new byte[65536];
                     int n;
                     while ((n = zis.read(buf)) != -1) {
                         fos.write(buf, 0, n);
@@ -240,6 +302,9 @@ final class PatchOverlay {
                 needed.remove(name);
                 written++;
                 zis.closeEntry();
+                // Nothing left to heal: do not stream/decompress the
+                // rest of the archive.
+                if (needed.isEmpty()) break;
             }
         }
         FullLog.stage(TAG, "overlay.fullServer.extracted", "written=" + written);
@@ -247,20 +312,96 @@ final class PatchOverlay {
             throw new IOException("full server archive missing " + needed.size()
                     + " manifest entries, first: " + needed.keySet().iterator().next());
         }
+        // Only now (every needed file written + hash-verified, the rest
+        // verified above) may the marker vouch for this tree. A crash
+        // before this point leaves no/stale marker, so the next launch
+        // re-hashes and heals instead of trusting a half-merged tree.
+        if (!markerHit) writeFullMarker(root, manifest.size(), full.fingerprint);
         return written;
     }
 
-    private static Map<String, Entry> readFullManifest(AssetSource assets) throws IOException {
+    /** Current + previous overlay destinations, best-effort: a corrupt
+     *  overlay manifest/state yields no exclusion here and is then
+     *  rejected fail-closed by the overlay merge itself, exactly as
+     *  before; exclusion only skips redundant full-server rewrites. */
+    private static Set<String> overlayDestinations(AssetSource assets, File root) {
+        Set<String> dst = new HashSet<String>();
+        try {
+            for (Entry e : readManifest(assets)) dst.add(e.dst);
+        } catch (IOException ignored) {
+            return new HashSet<String>();
+        }
+        try {
+            PrevState prev = readState(root);
+            dst.addAll(prev.current.keySet());
+            dst.addAll(prev.staleOwed.keySet());
+        } catch (IOException ignored) {
+            // Overlay merge re-reads state and fails closed on corruption.
+        }
+        return dst;
+    }
+
+    private static String fullMarkerContent(int count, String fingerprint) {
+        return "# ff22server-full-state v1 count=" + count + "\n" + fingerprint + "\n";
+    }
+
+    private static boolean fullMarkerMatches(File root, int count, String fingerprint) {
+        File marker = new File(root, FULL_STATE_FILE);
+        try {
+            if (!marker.isFile() || marker.length() > 256) return false;
+            byte[] buf = new byte[(int) marker.length()];
+            int off = 0;
+            try (InputStream in = new FileInputStream(marker)) {
+                int n;
+                while (off < buf.length && (n = in.read(buf, off, buf.length - off)) != -1) {
+                    off += n;
+                }
+            }
+            return off == buf.length
+                    && new String(buf, "UTF-8").equals(fullMarkerContent(count, fingerprint));
+        } catch (IOException | RuntimeException e) {
+            return false; // unreadable marker = miss = full hash check
+        }
+    }
+
+    /** Cache only: the tree is already verified when this runs, so a
+     *  marker write failure must not abort the bootstrap; it just means
+     *  the next launch hashes again. */
+    private static void writeFullMarker(File root, int count, String fingerprint) {
+        try {
+            writeAtomic(new File(root, FULL_STATE_FILE),
+                    fullMarkerContent(count, fingerprint).getBytes("UTF-8"));
+            FullLog.stage(TAG, "overlay.fullServer.marker.written", "entries=" + count);
+        } catch (IOException | RuntimeException e) {
+            FullLog.stage(TAG, "overlay.fullServer.marker.writeFailed",
+                    String.valueOf(e.getMessage()));
+        }
+    }
+
+    private static final class FullManifest {
+        final List<Entry> entries;
+        /** SHA-256 over the manifest entry lines, in file order. */
+        final String fingerprint;
+
+        FullManifest(List<Entry> entries, String fingerprint) {
+            this.entries = entries;
+            this.fingerprint = fingerprint;
+        }
+    }
+
+    private static FullManifest readFullManifest(AssetSource assets) throws IOException {
         InputStream raw;
         try {
             raw = assets.open(FULL_SERVER_ASSET);
         } catch (IOException e) {
             throw new IOException("full server absent: " + e.getMessage(), e);
         }
-        Map<String, Entry> entries = new HashMap<String, Entry>();
+        List<Entry> entries = new ArrayList<Entry>();
+        Set<String> seenDst = new HashSet<String>();
+        MessageDigest fingerprint = newDigest();
         int declaredCount = -1;
         boolean found = false;
-        try (ZipInputStream zis = new ZipInputStream(raw)) {
+        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw, 65536))) {
             ZipEntry ze;
             while ((ze = zis.getNextEntry()) != null) {
                 if (!FULL_MANIFEST_ENTRY.equals(ze.getName())) {
@@ -269,7 +410,7 @@ final class PatchOverlay {
                 }
                 found = true;
                 BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(zis, "UTF-8"));
+                        new InputStreamReader(zis, "UTF-8"), 32768);
                 String line;
                 int lineNo = 0;
                 while ((line = reader.readLine()) != null) {
@@ -279,37 +420,46 @@ final class PatchOverlay {
                     if (line.startsWith("#")) {
                         if (line.contains("ff22server-full")) {
                             declaredCount = parseDeclaredCount(line);
+                            if (entries.isEmpty() && declaredCount > 16) {
+                                // Presize: avoids repeated growth/rehashing
+                                // of thousands of entries (time + transient RAM).
+                                entries = new ArrayList<Entry>(declaredCount);
+                                seenDst = new HashSet<String>(
+                                        declaredCount * 4 / 3 + 16);
+                            }
                         }
                         continue;
                     }
-                    String[] parts = line.split("\\|", -1);
-                    if (parts.length != 3) {
+                    fingerprint.update(line.getBytes("UTF-8"));
+                    fingerprint.update((byte) '\n');
+                    // Manual split: regex split per line x thousands of
+                    // entries was measurable launch time + garbage.
+                    int p1 = line.indexOf('|');
+                    int p2 = p1 < 0 ? -1 : line.indexOf('|', p1 + 1);
+                    if (p1 < 0 || p2 < 0 || line.indexOf('|', p2 + 1) >= 0) {
                         throw new IOException("malformed full server manifest line "
                                 + lineNo + ": " + line);
                     }
-                    String dst = parts[0].trim();
-                    long size;
-                    try {
-                        size = Long.parseLong(parts[1].trim());
-                    } catch (NumberFormatException ex) {
-                        throw new IOException("malformed full server manifest line "
-                                + lineNo + ": " + line);
-                    }
-                    String sha = parts[2].trim().toLowerCase();
+                    String dst = line.substring(0, p1).trim();
+                    long size = parseManifestSize(line, p1 + 1, p2);
+                    String sha = line.substring(p2 + 1).trim();
                     if (size < 0 || !isSha256Hex(sha)) {
                         throw new IOException("malformed full server manifest line "
                                 + lineNo + ": " + line);
                     }
+                    sha = sha.toLowerCase();
                     checkRelativePath(dst, "full server dst");
                     if (dst.equals(STATE_FILE) || dst.startsWith(BACKUP_DIR + "/")
                             || dst.equals(".env") || dst.equals(".unpacked")
-                            || dst.equals(FULL_MANIFEST_ENTRY)) {
+                            || dst.equals(FULL_MANIFEST_ENTRY)
+                            || dst.equals(FULL_STATE_FILE)) {
                         throw new IOException(
                                 "full server destination collides with reserved file: " + dst);
                     }
-                    if (entries.put(dst, new Entry(dst, dst, size, sha)) != null) {
+                    if (!seenDst.add(dst)) {
                         throw new IOException("duplicate full server entry: " + dst);
                     }
+                    entries.add(new Entry(dst, dst, size, sha));
                 }
                 break;
             }
@@ -319,7 +469,7 @@ final class PatchOverlay {
             throw new IOException("full server manifest count mismatch: header="
                     + declaredCount + " parsed=" + entries.size());
         }
-        return entries;
+        return new FullManifest(entries, hex(fingerprint.digest()));
     }
 
     static int apply(AssetSource assets, File serverDir) throws IOException {
@@ -330,6 +480,21 @@ final class PatchOverlay {
             throw new IOException("server overlay FAILED, bootstrap aborted "
                     + "(partial server NOT started): " + e.getMessage(), e);
         }
+    }
+
+    /** True iff prev state records exactly these entries and every
+     *  destination is present with the manifest size + SHA-256.
+     *  Short-circuits on the first mismatch (size before hashing). */
+    private static boolean overlayAlreadyApplied(File root, List<Entry> entries,
+                                                 PrevState prev) throws IOException {
+        for (Entry e : entries) {
+            PrevEntry p = prev.current.get(e.dst);
+            if (p == null || !p.sha256.equals(e.sha256)) return false;
+            File dst = resolveInside(root, e.dst);
+            if (!dst.isFile() || dst.length() != e.size) return false;
+            if (!sha256(dst).equals(e.sha256)) return false;
+        }
+        return true;
     }
 
     private static int applyOrThrow(AssetSource assets, File serverDir) throws IOException {
@@ -343,6 +508,22 @@ final class PatchOverlay {
                 "entries=" + entries.size()
                         + " prevCurrent=" + prev.current.size()
                         + " prevStaleOwed=" + prev.staleOwed.size());
+
+        // Fast path, the steady state on every launch after the first:
+        // the previous apply recorded exactly this manifest (same dst
+        // set + SHA-256s, no stale cleanup owed) and every destination
+        // still hash-matches on disk. Then stage/backup/commit/state
+        // rewrite would only rewrite identical bytes (write+fsync+rename
+        // per file), so verify hashes only and touch nothing. Any
+        // mismatch (missing/corrupt/changed file, changed manifest,
+        // stale owed) falls through to the full merge below, which
+        // heals exactly as before.
+        if (prev.staleOwed.isEmpty() && prev.current.size() == entries.size()
+                && overlayAlreadyApplied(root, entries, prev)) {
+            FullLog.stage(TAG, "overlay.skip.identical",
+                    "files=" + entries.size() + " verified=hash");
+            return entries.size();
+        }
 
         // Phase 1: stage + verify every file. Nothing in the server tree is
         // modified yet, so a failure here leaves it exactly as it was.
@@ -461,6 +642,20 @@ final class PatchOverlay {
 
         FullLog.stage(TAG, "overlay.phase5.staleCleanup.done",
                 "stale=" + stale.size());
+        if (!stale.isEmpty()) {
+            // Stale cleanup just restored/deleted files the full-server
+            // marker may vouch for (possibly same size, different
+            // content). Invalidate it so the next launch hash-checks and
+            // heals them instead of trusting size alone. Fail-closed:
+            // throwing here leaves the intent state in place, so a retry
+            // redoes the (idempotent) cleanup + invalidation.
+            File marker = new File(root, FULL_STATE_FILE);
+            if (marker.exists() && !marker.delete()) {
+                throw new IOException("cannot invalidate full server marker: " + marker);
+            }
+            FullLog.stage(TAG, "overlay.fullServer.marker.invalidated",
+                    "stale=" + stale.size());
+        }
         // Phase 6: record the applied set last, atomically. Until this lands,
         // a retry redoes the whole (idempotent) merge + cleanup.
         writeState(root, entries, existedBefore, null);
@@ -519,7 +714,8 @@ final class PatchOverlay {
                     throw new IOException("overlay manifest must not list " + src);
                 }
                 if (dst.equals(STATE_FILE) || dst.startsWith(BACKUP_DIR + "/")
-                        || dst.equals(".env") || dst.equals(".unpacked")) {
+                        || dst.equals(".env") || dst.equals(".unpacked")
+                        || dst.equals(FULL_STATE_FILE)) {
                     throw new IOException("overlay destination collides with reserved file: " + dst);
                 }
                 if (!seenSrc.add(src)) throw new IOException("duplicate overlay src: " + src);
@@ -643,7 +839,7 @@ final class PatchOverlay {
                     + " (" + ex.getMessage() + ")", ex);
         }
         try (InputStream input = in; FileOutputStream fos = new FileOutputStream(tmp)) {
-            byte[] buf = new byte[16384];
+            byte[] buf = new byte[65536];
             int n;
             while ((n = input.read(buf)) != -1) {
                 fos.write(buf, 0, n);
@@ -678,7 +874,7 @@ final class PatchOverlay {
         try {
             try (InputStream in = new FileInputStream(from);
                  FileOutputStream fos = new FileOutputStream(tmp)) {
-                byte[] buf = new byte[16384];
+                byte[] buf = new byte[65536];
                 int n;
                 while ((n = in.read(buf)) != -1) fos.write(buf, 0, n);
                 fos.flush();
@@ -746,10 +942,20 @@ final class PatchOverlay {
                 || rel.contains("\\") || rel.contains("//") || rel.endsWith("/")) {
             throw new IOException("invalid " + what + ": " + rel);
         }
-        for (String seg : rel.split("/", -1)) {
-            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) {
+        // Segment scan without regex split (called per manifest entry).
+        int start = 0;
+        while (true) {
+            int slash = rel.indexOf('/', start);
+            int end = slash < 0 ? rel.length() : slash;
+            int len = end - start;
+            if (len == 0
+                    || (len == 1 && rel.charAt(start) == '.')
+                    || (len == 2 && rel.charAt(start) == '.'
+                            && rel.charAt(start + 1) == '.')) {
                 throw new IOException("invalid " + what + " (traversal): " + rel);
             }
+            if (slash < 0) return;
+            start = slash + 1;
         }
     }
 
@@ -766,9 +972,27 @@ final class PatchOverlay {
         if (s.length() != 64) return false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F'))) return false;
         }
         return true;
+    }
+
+    /** Parses a non-negative decimal size in {@code line[from..to)}
+     *  (surrounding spaces allowed); -1 when malformed/overflowing.
+     *  Avoids substring+parseLong per manifest entry. */
+    private static long parseManifestSize(String line, int from, int to) {
+        while (from < to && line.charAt(from) == ' ') from++;
+        while (to > from && line.charAt(to - 1) == ' ') to--;
+        if (from >= to) return -1;
+        long value = 0;
+        for (int i = from; i < to; i++) {
+            char c = line.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            if (value > (Long.MAX_VALUE - (c - '0')) / 10) return -1;
+            value = value * 10 + (c - '0');
+        }
+        return value;
     }
 
     private static MessageDigest newDigest() throws IOException {
@@ -782,7 +1006,7 @@ final class PatchOverlay {
     private static String sha256(File f) throws IOException {
         MessageDigest digest = newDigest();
         try (InputStream in = new FileInputStream(f)) {
-            byte[] buf = new byte[16384];
+            byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) != -1) digest.update(buf, 0, n);
         }

@@ -16,7 +16,6 @@
 
 'use strict';
 
-const path = require('path');
 const { requireAccount } = require('./_shared');
 const { buildSelectedItemsFull } = require('./_selectedItems');
 const { normalizeAccountLoadout } = require('./_skillLoadout');
@@ -25,46 +24,10 @@ const {
   ensureBackpack,
   makeInventoryItem
 } = require('./_economy');
-const { getShopExclusiveIds } = require('./_store_catalog');
-const { getRoyaleExclusiveIds } = require('../luck_royale');
-const RAW_ITEMS = require(path.join(__dirname, '..', '..', 'config', 'items.json')).items;
-
-// Exclude post-OB30 items (>32000 sub-ID) and non-wearable crate/bundle/voucher/blueprint series
-// when ALL_ITEMS_UNLOCKED=1 sandbox mode is enabled.
-const SKIP_PREFIXES = new Set(['400', '700', '710', '720', '801', '802', '808']);
-const BASE_ITEMS = [];
-const RAW_ITEM_BY_ID = new Map();
-for (const item of RAW_ITEMS) {
-    const id = Number(item && item.id);
-    if (!Number.isFinite(id) || id <= 0) continue;
-    RAW_ITEM_BY_ID.set(id, item);
-    const pfx = String(id).slice(0, 3);
-    const isEvoSkin = /^907\d9\d{2}[01][1-8]$/.test(String(id));
-    if (SKIP_PREFIXES.has(pfx) || ((id % 100000) > 32000 && !isEvoSkin)) continue;
-    BASE_ITEMS.push(item);
-}
-
-let cachedExclusivePair = null;
-let cachedFilteredBase = null;
-function getFilteredBaseItems(shopExclusive, royaleExclusive) {
-    if (
-        cachedFilteredBase &&
-        cachedExclusivePair &&
-        cachedExclusivePair[0] === shopExclusive &&
-        cachedExclusivePair[1] === royaleExclusive
-    ) {
-        return cachedFilteredBase;
-    }
-    const next = [];
-    for (const item of BASE_ITEMS) {
-        const id = Number(item.id);
-        if (shopExclusive.has(id) || royaleExclusive.has(id)) continue;
-        next.push(item);
-    }
-    cachedExclusivePair = [shopExclusive, royaleExclusive];
-    cachedFilteredBase = next;
-    return next;
-}
+// Overlay optimasi: katalog item kompak + lazy (lihat _items.js). Dulu
+// items.json (6,6 MB) di-require + diindeks saat bootstrap dan seluruh
+// objek barisnya tertahan di heap; isi respons tidak berubah.
+const itemsCatalog = require('./_items');
 
 function handleGetBackpack(reqObj, ctx) {
     const account = requireAccount(ctx);
@@ -91,12 +54,12 @@ function handleGetBackpack(reqObj, ctx) {
 
     const items = [];
     if (allUnlocked) {
-        const filteredBase = getFilteredBaseItems(new Set(), new Set());
-        for (const item of filteredBase) {
-            const id = Number(item.id);
+        const baseIds = itemsCatalog.baseIds();
+        for (let i = 0; i < baseIds.length; i++) {
+            const id = baseIds[i];
             if (id === epBadgeId) continue;
             if (persistedById.has(id)) continue;
-            items.push(item);
+            items.push(itemsCatalog.baseItemAt(i));
         }
     }
 
@@ -134,7 +97,7 @@ function handleGetBackpack(reqObj, ctx) {
         // Skip small skill IDs (e.g. 106, 3606) that aren't inventory items
         if (eid < 1000000) continue;
         presentIds.add(eid);
-        const found = RAW_ITEM_BY_ID.get(eid);
+        const found = itemsCatalog.itemFor(eid);
         items.push(found || makeInventoryItem(eid, 1, 1));
     }
 
@@ -142,7 +105,7 @@ function handleGetBackpack(reqObj, ctx) {
         items.push(makeInventoryItem(epBadgeId, epBadgeCount, epBadgeCount));
     }
 
-    ctx.logger.info(`[backpack] GetBackpack uid=${account.uid} allUnlocked=${allUnlocked} persisted=${persistedById.size} final size=${items.length}`);
+    // Tanpa log per poll: http.finish sudah mencatat uid + respons penuh.
     return {
         wallet: {
             coins: wallet.coins || 0,
@@ -158,6 +121,13 @@ module.exports = {
   reqType: 'CSGetBackpackReq',
   resType: 'CSGetBackpackRes',
   handler: handleGetBackpack,
-  BASE_ITEMS,
-  RAW_ITEM_BY_ID
+  // Kompatibilitas ekspor lama, dimaterialisasi hanya bila diakses.
+  get BASE_ITEMS() {
+    return itemsCatalog.baseIds().map((_, i) => itemsCatalog.baseItemAt(i));
+  },
+  get RAW_ITEM_BY_ID() {
+    const map = new Map();
+    for (const id of itemsCatalog.allIds()) map.set(id, itemsCatalog.itemFor(id));
+    return map;
+  }
 };

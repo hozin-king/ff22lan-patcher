@@ -411,7 +411,7 @@ function enqueue(account, _gateway, rawMode, partyId = 0) {
   if (!bus || !accountId) return Promise.resolve();
   const mode = normalizeMode(rawMode);
   const done = enqueueOne(bus, account, mode, partyId, 1)
-    .then(() => { if (isTrainingMode(mode)) kickTick(); })
+    .then(() => { kickTick(); }) // semua mode: match terbentuk seketika saat cukup pemain, tanpa menunggu poll
     .catch((e) => logger.warn(`[mm] enqueue uid=${accountId}: ${e.message}`));
   logger.info(`[mm] enqueue uid=${accountId} mode=${modeKey(mode)} maps=[${mode.map_ids.join(',')}] available=[${mode.available_maps.join(',')}] host=${mode.host || '-'}${partyId ? ` party=${partyId}` : ''}`);
   return done;
@@ -457,7 +457,7 @@ function enqueueParty(accounts, rawMode, partyId, availableByAccount) {
       .catch((e) => logger.warn(`[mm] enqueueParty uid=${accountId}: ${e.message}`)));
   }
   logger.info(`[mm] enqueueParty party=${pid} players=[${ids.join(',')}] mode=${modeKey(mode)} maps=[${mode.map_ids.join(',')}] available=[${mode.available_maps.join(',')}] host=${mode.host || '-'}`);
-  return Promise.all(writes).then(() => { if (isTrainingMode(mode)) kickTick(); });
+  return Promise.all(writes).then(() => { kickTick(); });
 }
 
 function cancel(accountId) {
@@ -595,22 +595,50 @@ let kickTimer = null;
 let kickPending = false;
 let isLeader = false;
 let leaseToken = null;  // this replica's unique lease token (proves ownership on renew/release)
+let serviceRunning = false;
+
+// Overlay optimasi: di mode embedded (satu proses di HP) enqueue selalu
+// kickTick() seketika, jadi poll 1 detik saat antrean KOSONG hanya
+// membangunkan CPU (hgetall 60x/menit selamanya). Antrean kosong -> poll
+// pengaman 10 detik; antrean terisi tetap TICK_MS (pembentukan karena
+// timeout butuh ketepatan itu). Jalur hosted/Redis tidak berubah, dan
+// MM_TICK_MS eksplisit di bawah 1 detik (tes) selalu dihormati persis.
+const IDLE_TICK_MS = 10000;
+const adaptiveIdle = () => process.env.FF22_EMBEDDED === '1' && TICK_MS >= 1000;
+
+function scheduleTick(delayMs) {
+  if (!serviceRunning) return;
+  timer = setTimeout(() => {
+    timer = null;
+    tick()
+      .then((queued) => {
+        scheduleTick(adaptiveIdle() && queued === 0 ? IDLE_TICK_MS : TICK_MS);
+      })
+      .catch((e) => {
+        logger.error(`[mm] tick: ${e.message}`);
+        scheduleTick(TICK_MS);
+      });
+  }, delayMs);
+  if (timer.unref) timer.unref();
+}
 
 function startService() {
-  if (timer) return;
+  if (serviceRunning) return;
+  serviceRunning = true;
   // Unique per PROCESS so two replicas can never collide on the same token.
   leaseToken = `${config.nodeId}#${process.pid}#${crypto.randomBytes(6).toString('hex')}`;
   leaseTimer = setInterval(() => { leadership().catch((e) => logger.error(`[mm] leadership: ${e.message}`)); }, RENEW_MS);
   leadership().catch(() => {}); // try to become leader immediately (a lone replica shouldn't wait a full period)
-  timer = setInterval(() => { tick().catch((e) => logger.error(`[mm] tick: ${e.message}`)); }, TICK_MS);
+  scheduleTick(TICK_MS);
   logger.info(`[mm] service up (tick=${TICK_MS}ms lease=${LEASE_MS}ms min=${MIN_PLAYERS} timeout=${TIMEOUT_MS}ms) token=${leaseToken}`);
 }
 
 // stopService relinquishes the lease (so a standby takes over INSTANTLY on graceful
 // shutdown instead of waiting out the TTL) and stops the loops. Best-effort.
 async function stopService() {
+  serviceRunning = false;
   if (leaseTimer) { clearInterval(leaseTimer); leaseTimer = null; }
-  if (timer) { clearInterval(timer); timer = null; }
+  if (timer) { clearTimeout(timer); timer = null; }
   const bus = getBus();
   if (isLeader && bus && leaseToken) {
     try { await bus.releaseLock(LOCK_KEY, leaseToken); logger.info('[mm] released leadership'); } catch (_) { /* ignore */ }
@@ -635,10 +663,11 @@ async function leadership() {
   }
 }
 
-// Training must not sit in the queue until the next poll. In the
-// embedded build gateway + matchmaker share this process, so an
-// enqueue can wake the leader at once; hosted non-leader replicas
-// simply fall through to their normal tick.
+// No mode must sit in the queue until the next poll once enough players
+// are queued. In the embedded build gateway + matchmaker share this
+// process, so an enqueue can wake the leader at once; hosted non-leader
+// replicas simply fall through to their normal tick. An early tick that
+// finds too few players / no timeout is a no-op, as before.
 function kickTick() {
   if (!isLeader) return;
   if (ticking) { kickPending = true; return; }
@@ -651,15 +680,15 @@ function kickTick() {
 }
 
 async function tick() {
-  if (!isLeader) return; // only the lease holder forms matches (no split-brain)
-  if (ticking) return; // never overlap — a slow tick must not let the next re-form the same players
+  if (!isLeader) return -1; // only the lease holder forms matches (no split-brain)
+  if (ticking) return -1; // never overlap — a slow tick must not let the next re-form the same players
   const bus = getBus();
-  if (!bus) return;
+  if (!bus) return -1;
   ticking = true;
   try {
     const raw = await bus.hgetall(QUEUE_KEY);
     const ids = Object.keys(raw || {});
-    if (!ids.length) return;
+    if (!ids.length) return 0;
     const now = Date.now();
     const groups = new Map();
     for (const id of ids) {
@@ -686,6 +715,7 @@ async function tick() {
         await formMatch(entries.slice(0, size));
       }
     }
+    return ids.length;
   } finally {
     ticking = false;
     if (kickPending) { kickPending = false; kickTick(); }

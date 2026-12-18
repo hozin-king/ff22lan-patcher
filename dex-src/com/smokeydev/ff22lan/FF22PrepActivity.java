@@ -25,6 +25,7 @@ public final class FF22PrepActivity extends Activity {
     private static final String GAME_ACTIVITY = "com.dts.freefireth.FFMainActivity";
     private static final String TAG = "FF22Prep";
     private String obbName;
+    private long lastUpdateTime = -1;
 
     @Override
     protected void onCreate(Bundle bundle) {
@@ -53,6 +54,8 @@ public final class FF22PrepActivity extends Activity {
             PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
             versionCode = Build.VERSION.SDK_INT >= 28
                     ? (int) info.getLongVersionCode() : info.versionCode;
+            // Cached so prepare() needs no second PackageManager call.
+            this.lastUpdateTime = info.lastUpdateTime;
         } catch (Throwable th) {
             versionCode = 2019114971;
         }
@@ -97,30 +100,41 @@ public final class FF22PrepActivity extends Activity {
             }
             File target = new File(dir, getObbName());
             long need = assetSize();
-            long updated;
-            try {
-                updated = getPackageManager()
-                        .getPackageInfo(getPackageName(), 0).lastUpdateTime;
-            } catch (Throwable th) {
-                updated = 0;
+            long have = target.length();
+            long updated = this.lastUpdateTime;
+            if (updated < 0) {
+                try {
+                    updated = getPackageManager()
+                            .getPackageInfo(getPackageName(), 0).lastUpdateTime;
+                } catch (Throwable th) {
+                    updated = 0;
+                }
             }
             Log.i(TAG, "obb target " + target + " need=" + need
-                    + " have=" + target.length());
+                    + " have=" + have);
             FullLog.stage(TAG, "prep.obb.check",
                     "name=" + target.getName() + " need=" + need
-                            + " have=" + target.length()
+                            + " have=" + have
                             + " dirReady=" + dir.isDirectory());
-            if (need > 0 && (target.length() != need
-                    || target.lastModified() < updated)) {
-                FullLog.stage(TAG, "prep.obb.copy.begin", "bytes=" + need);
-                copyObb(dir, target, need);
-                FullLog.stage(TAG, "prep.obb.copy.done",
-                        "bytes=" + target.length());
+            if (obbReusable(need, have)) {
+                // Same size = same shipped OBB: reuse it even when its
+                // mtime predates the last app update (reinstall/update
+                // bumps lastUpdateTime without changing the OBB).
+                // Recopying hundreds of MB for a stale mtime alone was
+                // pure launch lag; just refresh the mtime instead. A
+                // failed touch still reuses (retry is one cheap stat).
+                boolean touched = target.lastModified() >= updated
+                        || touchObb(target, updated);
+                FullLog.stage(TAG, "prep.obb.reuse",
+                        "bytes=" + have + " touched=" + touched);
             } else if (need <= 0) {
                 Log.w(TAG, "no obb.bin asset in this build");
                 FullLog.stage(TAG, "prep.obb.absent", "need=" + need);
             } else {
-                FullLog.stage(TAG, "prep.obb.reuse", "bytes=" + target.length());
+                FullLog.stage(TAG, "prep.obb.copy.begin", "bytes=" + need);
+                copyObb(dir, target, need);
+                FullLog.stage(TAG, "prep.obb.copy.done",
+                        "bytes=" + target.length());
             }
         } catch (Throwable th) {
             Log.e(TAG, "prepare failed", th);
@@ -134,6 +148,19 @@ public final class FF22PrepActivity extends Activity {
                 launchGame();
             }
         });
+    }
+
+    /** An existing OBB is reused iff it is exactly the shipped size;
+     *  mtime alone never forces a recopy. */
+    static boolean obbReusable(long need, long have) {
+        return need > 0 && have == need;
+    }
+
+    /** Refreshes mtime to at least the app's lastUpdateTime (and now),
+     *  so no later check sees the reused OBB as stale. */
+    static boolean touchObb(File target, long updated) {
+        return target.setLastModified(
+                Math.max(updated, System.currentTimeMillis()));
     }
 
     private void copyObb(File dir, File target, long size) throws IOException {

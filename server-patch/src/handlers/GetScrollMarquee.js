@@ -27,7 +27,7 @@ async function handler(reqObj, ctx) {
   const weekendTxt = isWeekendBoost() ? ' | WEEKEND BOOST ACTIVE: 2x Coins/XP & Rank Shield!' : '';
 
   const text = `LAN LIVEOPS [${season.seasonName} · ${theme.name}] | Gold: ${goldName} | Diamond: ${diaName} | ${discountWin.label} LIVE! Check Events for Hard Diamond Trials!${weekendTxt}`;
-  ctx.logger.info(`[events] GetScrollMarquee -> "${text}"`);
+  // Tanpa log per poll marquee: teksnya ada di res http.finish.
 
   // The client filters marquee rows by language (and region): the old
   // payload shipped the liveops line as en/BR and the dummy lines as

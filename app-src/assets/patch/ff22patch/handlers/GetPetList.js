@@ -5,7 +5,7 @@
 
 const { requireAccount } = require('./_shared');
 const { ensureBackpack } = require('./_economy');
-const { BASE_ITEMS } = require('./GetBackpack');
+const itemsCatalog = require('./_items');
 const {
   buildPetInfo,
   isUnlockAll,
@@ -27,7 +27,7 @@ function ownedPetAndSkinIds(account) {
   };
   for (const item of ensureBackpack(account)) add(item && item.id);
   if (isUnlockAll(account)) {
-    for (const item of BASE_ITEMS) add(item && item.id);
+    for (const id of itemsCatalog.baseIds()) add(id);
   }
   return {
     pets: Array.from(pets).sort((a, b) => a - b),

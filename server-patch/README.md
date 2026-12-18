@@ -753,3 +753,45 @@ BRGRI alive tidak dikirim selama `brPhase=0`). Sisi overlay:
   server `waiting-island join/countdown` lewat match+uid.
 - Tes: `tests/waiting-island.test.js` (rakitan server+overlay).
   Penerimaan perangkat belum terbukti; lihat batas di README patch.
+
+## Optimasi startup/RAM/jalur panas (18 Des 2026)
+
+Terukur di VM (rakitan full server-v3 + overlay, `FF22_DUMMY=1`, median
+3 run; CPU VM bersama jadi angka absolut kasar, rasio yang berarti):
+
+- Bootstrap Node sampai semua port listening: **1.773 -> ±1.050 ms**
+  (-41%); RSS idle **205 -> ±140 MB** (-32%). Penyebab utama RSS lama:
+  parse .proto menaikkan heapTotal V8 ke 206 MB padahal heapUsed hanya
+  48 MB, dan halaman kosong itu tidak dikembalikan ke OS.
+- `src/protocol/protos.js` + `protos.json.gz` (177 KB): descriptor
+  `Root.fromJSON` menggantikan parse 4 .proto (3.307 tipe/enum).
+  `tests/proto-descriptor.test.js` membuktikan descriptor persis sama
+  dengan regenerasi dari .proto basis — **wajib regenerasi descriptor
+  bila .proto basis berubah** (cara di kepala protos.js);
+  `FF22_PROTO_DESCRIPTOR=0` memaksa parse .proto lama, dan descriptor
+  rusak otomatis fallback ke parse .proto. lookup/lookupEnum dimemoisasi
+  (1,0-5,6 us -> 0,04-0,33 us per panggilan).
+- `src/bus.js` (shim lazy `require('../bus')`) + `src/bus/instance.js`:
+  ioredis tidak lagi dimuat di mode embedded. `src/tcp/fleet.js`: timer
+  refresh fleet mati di embedded (selalu []).
+- `src/handlers/_items.js`: items.json 6,6 MB tidak lagi di-require saat
+  bootstrap; katalog kompak lazy (id + cnt menyimpang saja), isi respons
+  GetBackpack/GetPetList/evo persis sama (`tests/items-catalog.test.js`).
+- Log jalur panas: per request HTTP appendFileSync 7-8 -> 3
+  (http.start, baris [http], http.finish yang kini juga memuat
+  resType/uid/resBytes; req/res tidak lagi di-stringify 2x); per pesan
+  TCP 3 -> 1 (tcp.dispatch.response memuat req+res); debug per-handler/
+  per-route saat bootstrap (±135 baris) dibuang; log poll
+  GetScrollMarquee/GetBackpack dibuang. Baris warn/error dan peristiwa
+  state (account.saved, auth rejected, dst.) tidak berubah.
+- Timer idle embedded: bangun CPU ±140 -> ±27/menit. Matchmaker poll
+  antrean kosong 1 dtk -> pengaman 10 dtk (enqueue semua mode kini
+  kickTick seketika, match terbentuk tanpa menunggu poll; antrean
+  terisi tetap 1 dtk; hosted/Redis tidak berubah). Settlement
+  mkdir+readdir tiap 1,5 dtk -> fs.watch debounce 750 ms + fallback
+  15 dtk. Dummy chat polling 5 dtk -> bangun tepat saat slot ambient
+  jatuh tempo (kadens 45 dtk sama). Presence heartbeat 20 dtk dan
+  process heartbeat 60 dtk tidak berubah.
+- Handler lobby umum tetap sub-ms (GetScrollMarquee p50 0,44 ms,
+  GetFriend 0,40 ms, Leaderboard 0,62 ms, GetBackpack 0,07 ms,
+  termasuk encode respons).

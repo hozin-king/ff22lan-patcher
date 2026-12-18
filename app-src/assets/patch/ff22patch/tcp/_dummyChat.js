@@ -55,7 +55,6 @@ const WORLD_SEED_BACKLOG = 12;
 const DEFAULT_INTERVAL_MS = 45000;
 const MIN_INTERVAL_MS = 20000;
 const MAX_INTERVAL_MS = 300000;
-const TICK_MS = 5000;
 // Reply anti-spam: a named dummy answers readily, keyword-only chatter is
 // answered at most once per global window, and no sender can farm replies.
 const REPLY_GLOBAL_COOLDOWN_MS = 15000;
@@ -687,14 +686,30 @@ function createDummyChat(deps = {}) {
     return plan;
   }
 
-  function start() {
-    if (timer) return timer;
-    timer = setInterval(tick, TICK_MS);
+  // Overlay optimasi: bangun tepat saat slot berikutnya jatuh tempo,
+  // bukan polling tiap 5 detik (12 bangun/menit -> ~1,3/menit pada
+  // interval 45 detik). Pesan ambient tetap per slot yang sama; hanya
+  // keterlambatan kirim 0-5 detik sesudah due yang hilang.
+  function scheduleNext() {
+    const ivl = intervalMs(env);
+    const t = now();
+    const slot = slotForTime(t, ivl);
+    let due = slotDueMs(slot, ivl);
+    if (slot === lastSlotSent || due <= t) due = slotDueMs(slot + 1, ivl);
+    const delay = Math.min(ivl, Math.max(250, due - t));
+    timer = setTimeout(() => { timer = null; tick(); if (started) scheduleNext(); }, delay);
     if (timer.unref) timer.unref();
+    return timer;
+  }
+  let started = false;
+  function start() {
+    if (started) return timer;
+    started = true;
+    scheduleNext();
     logger.info(`[dummy-chat] scheduler up (host-only, interval=${intervalMs(env)}ms, enabled=${chatEnabled(env)})`);
     return timer;
   }
-  function stop() { if (timer) { clearInterval(timer); timer = null; } }
+  function stop() { started = false; if (timer) { clearTimeout(timer); timer = null; } }
 
   return { tick, onPlayerMessage, onWorldJoin, noteWorldChannel, start, stop, state };
 }
