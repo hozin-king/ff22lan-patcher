@@ -296,7 +296,7 @@ def build_cave():
     # dari jaringan titik aman (menembus bangunan/dinding) atau beda
     # lantai jauh. Sampel titik tengah + seperempat.
     a.label('seg_blocked')
-    a.frame(0x50)
+    a.frame(0x60)
     for i, off in enumerate((0x48, 0x40, 0x38, 0x30, 0x28, 0x20)):
         a.strd(i, SP, off)
     # beda lantai: |from.y-to.y|>2.5 dan jarak XZ>36 -> blocked
@@ -339,11 +339,11 @@ def build_cave():
         a.fcmpd(1, 2)
         a.bcond(0x8, 'seg_yes')           # b.hi: jauh dari jaringan
     a.movr(0, 31)
-    a.unframe(0x50)
+    a.unframe(0x60)
     a.ret()
     a.label('seg_yes')
     a.movx(0, 1)
-    a.unframe(0x50)
+    a.unframe(0x60)
     a.ret()
 
     def seg_body():
@@ -378,7 +378,7 @@ def build_cave():
     nav_entry('nav_ground_y_from', 0x4fc690, ground_body)
 
     def trace_body():                     # (m,from d0-2,toX d3,toZ d4)
-        a.frame(0x50)
+        a.frame(0x60)
         a.strd(0, SP, 0x48)
         a.strd(1, SP, 0x40)
         a.strd(2, SP, 0x38)
@@ -397,14 +397,14 @@ def build_cave():
         a.ldrd(0, SP, 0x30)
         a.ldrd(2, SP, 0x28)
         a.movx(0, 1)                      # ok=true
-        a.unframe(0x50)
+        a.unframe(0x60)
         a.ret()
         a.label('trace_blocked')
         a.ldrd(0, SP, 0x48)               # tetap di from, ok=false
         a.ldrd(1, SP, 0x40)
         a.ldrd(2, SP, 0x38)
         a.movr(0, 31)
-        a.unframe(0x50)
+        a.unframe(0x60)
         a.ret()
     nav_entry('nav_trace_walk', 0x4fd960, trace_body)
 

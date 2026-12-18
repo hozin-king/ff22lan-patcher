@@ -71,7 +71,7 @@ CAVE_SIZE = 0x2000
 TRAIN_CAVE_OFF = 0x580600
 TRAIN_CAVE_SIZE = 0x2000
 TRAIN_CAVE_SHA256 = (
-    '027f8b9f5a56b78709d0703d28a74bf68fbf93c9d9a37d90660992c415efb318')
+    'fa6fc98abe7a75088210dde6abbaf43fe7f4582e6724700af97e9f5b7456cd65')
 ZERO_SHA256 = (
     '9f1dcbc35c350d6027f98be0f5c8b43b42ca52b7604459c0c42be3aa88913d47')
 PHDR3_OFF = 0xe8
@@ -86,6 +86,7 @@ F = dict(
     yawByte=0x5287d0, notifyRevive=0x4d1b60, playerDead=0x4cb3c0,
     sendVarAll=0x51dc90, priPayload=0x5024f0,
     postBannerEdge=0x520f30, bindPRIs=0x505960,
+    spawnFor=0x52c150,
     mapassign_fast32=0x1a840, mapdelete_fast32=0x1ac50,
     gcWriteBarrier2=0x9b690, mapaccess1_fast32=0x1a550,
 )
@@ -792,7 +793,7 @@ def build_cave(has_training):
     a.fmul(6, 6, 7)
     a.ldrdlit(7, 'const_lat_mid')
     a.fsub(6, 6, 7)                       # d6 = lateral
-    a.ldrdlit(7, 'const_zero')
+    a.ldrdlit(7, 'const_back_neg')
     a.cmpi(16, 1)
     a.bcond(EQ, 'place_fwd')
     a.cmpi(16, 2)
@@ -1642,6 +1643,18 @@ def build_cave(has_training):
     a.emit(0xF9400B90)                    # ldr x16,[x28,#0x10] asli
     a.b(0x509094)
 
+    # spawn_for_back: spawnFor mengembalikan titik fence persis;
+    # geser 3 m ke belakang fence agar tidak di dalam collider pagar
+    # (klien mendorong pemain ke atas). Y fence dipertahankan.
+    a.label('spawn_for_back')
+    a.frame(0x20)
+    a.bl(F['spawnFor'])
+    a.ldrdlit(6, 'const_back')
+    a.fmul(7, 3, 6); a.fsub(0, 0, 7)
+    a.fmul(7, 5, 6); a.fsub(2, 2, 7)
+    a.unframe(0x20)
+    a.ret()
+
     # ---------- konstanta double ----------
     while (a.pc - CAVE_VA) % 8:
         a.nop()
@@ -1659,7 +1672,9 @@ def build_cave(has_training):
     data_double('const_nav_lat_mid', 1.8)
     data_double('const_lat_step', 0.9)
     data_double('const_lat_mid', 1.35)
-    data_double('const_fwd', 0.4)
+    data_double('const_fwd', -2.6)
+    data_double('const_back', 3.0)
+    data_double('const_back_neg', -3.0)
 
     cave = a.resolve()
     assert len(cave) <= CAVE_SIZE, len(cave)
@@ -1715,6 +1730,11 @@ def sites(labels):
         0x4fe410: ('900b40f9', b(0x4fe410, 'find_path')),
         # retire CS bebas MATCH_BOT (ldr x1,[x27,#0xfa8]):
         0x51c5e4: ('61d747f9', b(0x51c5e4, 'retire_target')),
+        # spawn manusia 3 m di belakang fence (semua jalur):
+        0x51c240: ('c43f0094', bl(0x51c240, 'spawn_for_back')),
+        0x51c51c: ('0d3f0094', bl(0x51c51c, 'spawn_for_back')),
+        0x520ca8: ('2a2d0094', bl(0x520ca8, 'spawn_for_back')),
+        0x524dc4: ('e31c0094', bl(0x524dc4, 'spawn_for_back')),
     }
 
 
