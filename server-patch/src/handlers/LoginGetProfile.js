@@ -26,11 +26,12 @@ async function accountFromToken(ctx) {
 async function handleLoginGetProfile(reqObj, ctx) {
   const account = ctx.account || (await accountFromToken(ctx));
   if (!account) return {};
+  // Normalisasi hanya di memori untuk respons ini. GET tidak menulis
+  // DB: save pada setiap LoginGetProfile dihilangkan di v2.23.0.
   normalizeAccountLoadout(account, {
     ensureUnlockAllProfiles: isUnlockAll(account),
     openPassiveSlots: isUnlockAll(account)
   });
-  try { await getRepo().save(account); } catch (_) { /* read still succeeds */ }
 
   const profiles = profilesOf(account)
     .filter((p) => !BLOCKED_AVATARS.has(Number(p && p.avatar_id)))

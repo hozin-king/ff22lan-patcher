@@ -1,0 +1,21 @@
+# FF22LAN Social — terdeploy 19 Des 2026 ke social.hozinking.my.id.
+# D1 ff22-social; migrasi 0001-0007 sudah diterapkan; Worker 2.49.1
+# (guild + dashboard akun + settings sync) terdeploy 19 Des 2026.
+# v2.49.2 (cloud sync replay/map/backsound) BELUM deploy: terapkan
+# migrasi 0008_cloud_sync.sql dulu, baru deploy.
+# Secret TIDAK di berkas ini: `wrangler secret put FF22_SOCIAL_SYNC_SECRET`
+name = "ff22-social"
+main = "src/index.js"
+compatibility_date = "2026-12-19"
+
+# Kapasitas proksi beban dashboard publik (permintaan/menit = 100%).
+# Definisi jujur di src/public-stats.js + dashboard-draft/CONTRACT.md;
+# ini BUKAN metrik CPU platform.
+[vars]
+FF22_PUBLIC_STATS_CAPACITY_RPM = "1000"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ff22-social"
+database_id = "de828c97-c670-4c7e-b447-d61e7e45ee78"
+migrations_dir = "migrations"

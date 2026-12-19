@@ -27,13 +27,14 @@ async function resolveTargetAccount(reqObj, account) {
     const dummyAcc = dummy.dummyAccountById(targetId, account.region);
     if (dummyAcc) return dummyAcc;
   }
-  return account;
+  return null; // bukan profil pemanggil menyamar jadi kawan
 }
 
 async function handleGetPlayerBriefInfo(reqObj, ctx) {
   const account = requireAccount(ctx);
   if (!account) return {};
   const acc = await resolveTargetAccount(reqObj, account);
+  if (!acc) return {};
   return {
     basic_info: buildAccountInfoBasic(acc),
     social_info: rich.decorateSocialInfo(buildSocialInfo(acc), acc)
@@ -44,17 +45,18 @@ async function handleGetHeroicInfo(reqObj, ctx) {
   const account = requireAccount(ctx);
   if (!account) return {};
   const acc = await resolveTargetAccount(reqObj, account);
+  if (!acc) return {};
   const season = ensureAccountRankSeason(acc).season;
   const nr = normalizeAccountRank(acc);
   const brSet = new Set();
 
   if (Array.isArray(acc.heroic_seasons_counted)) {
     for (const key of acc.heroic_seasons_counted) {
-      const m = /^(\d{4})-(\d{2})$/.exec(String(key || ''));
+      const m = /^(\d{4})-(\d{2})(?:#(\d+))?$/.exec(String(key || ''));
       if (m) {
         const year = Number(m[1]);
         const month = Number(m[2]);
-        const sId = Math.max(1, 7 + (year - 2026) * 12 + (month - 12));
+        const sId = m[3] ? Number(m[3]) : Math.max(1, 7 + (year - 2026) * 12 + (month - 12));
         brSet.add(sId);
       } else if (/^\d+$/.test(String(key))) {
         brSet.add(Number(key));
@@ -64,10 +66,27 @@ async function handleGetHeroicInfo(reqObj, ctx) {
   if (nr.maxRank >= 19) {
     brSet.add(season.seasonId);
   }
+  const csSet = new Set();
+  if (Array.isArray(acc.cs_heroic_seasons_counted)) {
+    for (const key of acc.cs_heroic_seasons_counted) {
+      const m = /^(\d{4})-(\d{2})(?:#(\d+))?$/.exec(String(key || ''));
+      if (m) {
+        csSet.add(m[3] ? Number(m[3]) : Math.max(1, 7 + (Number(m[1]) - 2026) * 12 + (Number(m[2]) - 12)));
+      } else if (/^\d+$/.test(String(key))) {
+        csSet.add(Number(key));
+      }
+    }
+  }
+  const csPoints = Math.max(Number(acc.cs_ranking_points) || 0,
+    Number(acc.ranking_points) || 0);
+  if (Math.max(Number(acc.cs_max_rank) || 0, Number(acc.cs_rank) || 0) >= 19
+      || csPoints >= 3200) {
+    csSet.add(season.seasonId);
+  }
 
   return {
     br_reached_season: [...brSet].sort((a, b) => a - b),
-    cs_reached_season: []
+    cs_reached_season: [...csSet].sort((a, b) => a - b)
   };
 }
 
@@ -75,6 +94,7 @@ async function handleGetBattleTag(reqObj, ctx) {
   const account = requireAccount(ctx);
   if (!account) return {};
   const acc = await resolveTargetAccount(reqObj, account);
+  if (!acc) return {};
   const social = buildSocialInfo(acc);
   const battleTags = Array.isArray(social.battle_tag) ? social.battle_tag : [];
   const battleCounts = Array.isArray(social.battle_tag_count) ? social.battle_tag_count : [];
@@ -148,6 +168,29 @@ function handleGetRankMasterLevel() {
   return { levels: [] };
 }
 
+// GetAgoraToken: CSGetAgoraTokenReq { channel_name } ->
+// CSGetAgoraTokenRes { token } (descriptor 1.70; stub bawaan
+// Empty->Empty). Token dari utils/socialCloud.issueVoiceToken:
+// Agora operator (FF22_AGORA_TOKEN) atau relay suara LAN scope
+// tim, open mic + speaker default aktif, mute tetap bisa.
+// Didaftarkan di berkas existing ini supaya tidak ada berkas
+// overlay baru di server-patch (minimal-gm: handlers/GetAgoraToken.js).
+async function handleGetAgoraToken(reqObj, ctx) {
+  const account = requireAccount(ctx);
+  try {
+    require('../utils/eventLog').logEvent('mic', 'join',
+      { uid: account && account.uid, via: 'GetAgoraToken' });
+  } catch (_) { /* log tidak memblokir voice */ }
+  if (!account) return { token: '' };
+  try {
+    const issued = await require('../utils/socialCloud')
+      .issueVoiceToken(account, reqObj && reqObj.channel_name);
+    return { token: issued.token };
+  } catch (_) {
+    return { token: '' };
+  }
+}
+
 module.exports = {
   endpoints: [
     { endpoint: 'GetPlayerBriefInfo', reqType: 'AccountIDReq', resType: 'AccountBriefInfo', handler: handleGetPlayerBriefInfo },
@@ -156,6 +199,7 @@ module.exports = {
     { endpoint: 'UpdateSocialBasicInfo', reqType: 'CSUpdateSocialBasicInfoReq', resType: 'CSSocialBasicInfoRes', handler: handleUpdateSocialBasicInfo },
     { endpoint: 'GetPlayerTCStats', reqType: 'CSGetPlayerTCStatsReq', resType: 'CSGetPlayerTCStatsRes', handler: handleGetPlayerTCStats },
     { endpoint: 'GetCSRankMasterLevel', reqType: 'CSSeasonIDReq', resType: 'CSGetCSRankMasterLevelRes', handler: handleGetRankMasterLevel },
-    { endpoint: 'GetRankMasterLevel', reqType: 'CSSeasonIDReq', resType: 'CSGetRankMasterLevelRes', handler: handleGetRankMasterLevel }
+    { endpoint: 'GetRankMasterLevel', reqType: 'CSSeasonIDReq', resType: 'CSGetRankMasterLevelRes', handler: handleGetRankMasterLevel },
+    { endpoint: 'GetAgoraToken', reqType: 'CSGetAgoraTokenReq', resType: 'CSGetAgoraTokenRes', handler: handleGetAgoraToken }
   ]
 };

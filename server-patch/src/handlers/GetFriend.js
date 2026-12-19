@@ -54,36 +54,6 @@ async function handler(reqObj, ctx) {
     return p;
   });
 
-  // Virtual friends are local server-side roster entries. They do not require a
-  // real account/session, but are encoded exactly like normal friend rows so the
-  // client can render them and show them online when requested.
-  for (const f of (virtualFriends || [])) {
-    friends.push({
-      account_id: Number(f.account_id),
-      account_type: 65,
-      nickname: String(f.nickname || 'Fake Friend'),
-      external_id: '',
-      external_name: '',
-      external_type: 0,
-      region: String(f.region || account.region || ''),
-      portrait: String(f.portrait || '902000011'),
-      level: Number(f.level) || 67,
-      exp: 0,
-      update_time: f.online === false ? 0 : now,
-      rank: 1,
-      ranking_points: 1000,
-      banner_id: 901000036,
-      head_pic: Number(f.portrait) || 902000011,
-      clan_name: '',
-      has_elite_pass: false,
-      badge_cnt: 0,
-      badge_id: 0,
-      is_deleted: false,
-      show_rank: true,
-      last_login_at: f.online === false ? 0 : now,
-      external_uid: 0
-    });
-  }
   // FF22_DUMMY: dummy players as friends (minus ones this account removed).
   // Deduped against real + virtual friends so ids never appear twice.
   let dummyCount = 0;
@@ -101,7 +71,7 @@ async function handler(reqObj, ctx) {
       dummyCount += 1;
     }
   }
-  ctx.logger.info(`[ported] GetFriend uid=${account.uid} -> ${friends.length} friends (${onlineSet.size} online, ${virtualFriends.length} virtual, ${dummyCount} dummy)`);
+  ctx.logger.info(`[ported] GetFriend uid=${account.uid} -> ${friends.length} friends (${onlineSet.size} online, ${dummyCount} dummy)`);
   // Star (favourite) tab + aliases: star = friends online right now (real
   // presence or dummy-online), so the star tab is alive instead of empty;
   // aliases are the caller's own SetFriendAlias entries.

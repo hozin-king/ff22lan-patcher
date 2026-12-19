@@ -14,6 +14,13 @@ function handler(reqObj, ctx) {
   const shows = Array.isArray(reqObj.shows) ? reqObj.shows.map(Number) : [];
   account.selected_items = account.selected_items || {};
   account.selected_items.shows = shows;
+  // Pilihan backsound (item 913 di shows) dicatat + disinkron cloud.
+  try {
+    const sc = require('../utils/socialCloud');
+    const bs = shows.find((id) => sc.isBacksoundId(id));
+    if (bs) account.ff22_backsound_selected = bs;
+    sc.syncBacksoundSoon(account);
+  } catch (_) { /* cloud tidak menggagalkan equip */ }
   normalizeAccountLoadout(account);
   if (typeof ctx.savePlayer === 'function') ctx.savePlayer();
   return { items: buildSelectedItemsFull(account) };

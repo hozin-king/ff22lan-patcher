@@ -180,6 +180,7 @@ function pushToAccount(accountId, cmd, typeName, obj, protocol = EProtocol.GROUP
 
 function broadcast(group, exceptId, cmd, typeName, obj, protocol = EProtocol.GROUP) {
   for (const m of (group.members || [])) {
+    if (m.remote) continue; // anggota cloud jauh: bukan klien server ini
     if (exceptId != null && Number(m.account_id) === Number(exceptId)) continue;
     pushToAccount(m.account_id, cmd, typeName, obj, protocol);
   }
@@ -198,12 +199,19 @@ async function leaveInternal(bus, accountId, reason = EGroupLeaveReason.NORMAL) 
     const leaver = idx >= 0 ? group.members[idx] : null;
     if (idx >= 0) group.members.splice(idx, 1);
 
-    if (group.members.length === 0) {
+    const localLeft = group.members.filter((m) => !m.remote);
+    if (localLeft.length === 0) {
+      // Tersisa hanya anggota remote cloud (atau kosong): grup lokal
+      // bubar, roster jauh hidup di cloud/server mereka sendiri.
       await deleteGroup(bus, group.id);
-      logger.info(`[group] DISMISS id=${group.id} (last member ${accountId} left)`);
+      logger.info(`[group] DISMISS id=${group.id} (last local member ${accountId} left)`);
       return { group, leaver, dismissed: true, reason };
     }
-    group.members[0].ready = true; // promote/keep captain ready
+    if (group.members[0] && !group.members[0].remote) {
+      group.members[0].ready = true; // promote/keep captain ready
+    } else {
+      localLeft[0].ready = true;
+    }
     await saveGroup(bus, group);
     logger.info(`[group] LEAVE id=${group.id} uid=${accountId} left=${group.members.length}`);
     return { group, leaver, dismissed: false, reason };
@@ -512,9 +520,12 @@ async function changeAvailableMaps(accountId, groupId, availableMaps) {
  * member goes back to not-ready so their Siap button works again.
  */
 function resetReadyForNextMatch(group) {
-  (group.members || []).forEach((m, i) => {
-    m.ready = i === 0 || dummy.isDummyPlayerId(m.account_id);
-  });
+  let captainDone = false;
+  for (const m of (group.members || [])) {
+    if (m.remote) continue; // ready remote milik cloud, jangan diubah lokal
+    m.ready = !captainDone || dummy.isDummyPlayerId(m.account_id);
+    captainDone = true;
+  }
   return group;
 }
 
@@ -592,6 +603,197 @@ async function runOp(ctx, body, onErr = {}) {
   }
 }
 
+// --- cermin lobby cloud (jarak jauh) ---------------------------------------
+// Grup lokal id = host_uid. Anggota cloud yang tidak terhubung ke
+// server ini ditandai remote=true: tampil di roster, tapi tidak
+// menerima push lokal dan tidak ikut antrean match (GroupOps START
+// menyaringnya; match jarak jauh tetap butuh LAN/VPN). Pemetaan
+// group:members hanya untuk anggota lokal.
+function memberFromCloud(cm, isLocal, account, mapIds) {
+  if (isLocal && account) {
+    const m = memberFromAccount(account, mapIds, !!cm.ready);
+    m.remote = false;
+    return m;
+  }
+  const joined = Number(cm.joined_at || 0);
+  return {
+    account_id: Number(cm.uid),
+    nickname: cm.nickname || 'Player',
+    region: cm.region || DEFAULT_REGION,
+    join_time: joined > 1000000000000 ? Math.floor(joined / 1000)
+      : (joined > 0 ? joined : nowSecs()),
+    level: Number(cm.level || 1),
+    avatar_id: Number(cm.avatar_id || 102000004),
+    skin_color: 0,
+    clothes: [],
+    ready: !!cm.ready,
+    rank: Number(cm.rank || 1),
+    ranking_points: Number(cm.ranking_points || 0),
+    banner_id: Number(cm.banner_id || 0),
+    head_pic: Number(cm.head_pic || 0),
+    role: 0,
+    shows: [],
+    available_maps: Array.isArray(mapIds) ? mapIds.map(Number) : [],
+    cs_rank: 1,
+    cs_ranking_points: 0,
+    using_version: 0,
+    remote: !isLocal
+  };
+}
+
+async function mirrorCloudRoster({ hostUid, lobby, localUid, account }) {
+  const bus = getBus();
+  if (!bus || !lobby) return null;
+  hostUid = Number(hostUid || lobby.host_uid || 0);
+  localUid = Number(localUid || 0);
+  if (!hostUid || !localUid) return null;
+  const cloudMembers = (Array.isArray(lobby.members) ? lobby.members : [])
+    .filter((m) => m && Number(m.uid));
+  const inRoster = cloudMembers.some((m) => Number(m.uid) === localUid);
+
+  // Tamu yang sudah tidak ada di roster cloud (dikeluarkan/host
+  // menutup): cermin lokal dibersihkan pemanggil.
+  const existing0 = await loadGroup(bus, hostUid);
+  if (!inRoster && localUid !== hostUid && existing0
+      && existing0.cloud_lobby_id != null) {
+    return { group: existing0, closedForMe: true, added: [], removed: [] };
+  }
+  if (!inRoster) return null;
+
+  // Pindah dari grup lokal lain dulu (pola accept()).
+  const prevId = Number(await bus.hget(MEMBERS_KEY, String(localUid)) || 0);
+  if (prevId && prevId !== hostUid) {
+    const prev = await leaveInternal(bus, localUid, EGroupLeaveReason.NORMAL);
+    if (prev && !prev.dismissed) {
+      broadcast(prev.group, localUid, EGroup.LEAVE_NTF, 'tcp.GroupLeaveNtf', {
+        leaver_id: localUid,
+        reason: EGroupLeaveReason.NORMAL,
+        group_info: toGroupInfo(prev.group)
+      });
+    }
+  }
+
+  return withGroupLock(bus, hostUid, async () => {
+    const mapIds = Array.isArray(lobby.map_ids) && lobby.map_ids.length
+      ? lobby.map_ids.map(Number) : [1];
+    let group = await loadGroup(bus, hostUid);
+    const added = [];
+    const removed = [];
+    let readyChanged = false;
+    let created = false;
+
+    const isLocalMember = async (uid) => uid === localUid
+      || !!(await bus.getNode(uid).catch(() => null));
+
+    if (!group) {
+      created = true;
+      const members = [];
+      for (const cm of cloudMembers) {
+        const uid = Number(cm.uid);
+        members.push(memberFromCloud(cm, await isLocalMember(uid),
+          uid === localUid ? account : null, mapIds));
+        if (uid !== localUid) added.push(uid);
+      }
+      group = {
+        id: hostUid,
+        region: (account && account.region) || DEFAULT_REGION,
+        auto_group: true,
+        group_mode: Number(lobby.group_mode != null ? lobby.group_mode : EGroupMode.QUAD),
+        map_ids: mapIds,
+        game_mode: Number(lobby.game_mode || 1),
+        difficulty: 0,
+        match_mode: Number(lobby.match_mode || 1),
+        group_code: makeCode(hostUid),
+        is_public: false,
+        secret_code: '',
+        required_rank: 0,
+        group_tag: '',
+        state: STATE_IDLE,
+        members,
+        createdAt: Date.now(),
+        cloud_lobby_id: lobby.id,
+        cloud_host_uid: hostUid
+      };
+    } else {
+      group.cloud_lobby_id = lobby.id;
+      group.cloud_host_uid = hostUid;
+      const rosterIds = new Set(cloudMembers.map((m) => Number(m.uid)));
+      for (const cm of cloudMembers) {
+        const uid = Number(cm.uid);
+        const local = await isLocalMember(uid);
+        const existing = group.members.find(
+          (m) => Number(m.account_id) === uid);
+        if (!existing) {
+          group.members.push(memberFromCloud(cm, local,
+            uid === localUid ? account : null, group.map_ids));
+          if (uid !== localUid) added.push(uid);
+          continue;
+        }
+        if (cm.nickname) existing.nickname = cm.nickname;
+        if (cm.level) existing.level = Number(cm.level);
+        if (cm.head_pic) existing.head_pic = Number(cm.head_pic);
+        if (cm.banner_id) existing.banner_id = Number(cm.banner_id);
+        if (cm.ranking_points) {
+          existing.ranking_points = Number(cm.ranking_points);
+        }
+        if (!!existing.ready !== !!cm.ready) {
+          existing.ready = !!cm.ready;
+          if (uid !== localUid) readyChanged = true;
+        }
+        existing.remote = !local;
+      }
+      // Anggota remote yang hilang dari roster cloud dikeluarkan;
+      // anggota lokal non-cloud (gabung LAN) dipertahankan.
+      group.members = group.members.filter((m) => {
+        if (m.remote && !rosterIds.has(Number(m.account_id))) {
+          removed.push(Number(m.account_id));
+          return false;
+        }
+        return true;
+      });
+    }
+
+    await saveGroup(bus, group);
+    await bus.hset(MEMBERS_KEY, String(localUid), String(hostUid));
+    logger.info(`[group] CERMIN-CLOUD id=${hostUid} uid=${localUid} anggota=${group.members.length} remote=${group.members.filter((m) => m.remote).length}`);
+    return { group, created, added, removed, readyChanged };
+  });
+}
+
+async function clearCloudMirror({ hostUid, localUid }) {
+  const bus = getBus();
+  if (!bus) return null;
+  hostUid = Number(hostUid || 0);
+  localUid = Number(localUid || 0);
+  if (!hostUid) return null;
+  return withGroupLock(bus, hostUid, async () => {
+    const group = await loadGroup(bus, hostUid);
+    if (!group) return null;
+    const removedRemote = (group.members || [])
+      .filter((m) => m.remote).map((m) => Number(m.account_id));
+    if (localUid !== hostUid) {
+      // Cermin tamu: hapus grup lokal + pemetaan anggota lokalnya.
+      for (const m of (group.members || [])) {
+        if (m.remote) continue;
+        const mapped = Number(
+          await bus.hget(MEMBERS_KEY, String(m.account_id)) || 0);
+        if (mapped === hostUid) {
+          await bus.hdel(MEMBERS_KEY, String(m.account_id));
+        }
+      }
+      await deleteGroup(bus, hostUid);
+      logger.info(`[group] CERMIN-CLOUD BERSIH id=${hostUid} uid=${localUid}`);
+      return { group, deleted: true, removedRemote };
+    }
+    group.members = (group.members || []).filter((m) => !m.remote);
+    delete group.cloud_lobby_id;
+    delete group.cloud_host_uid;
+    await saveGroup(bus, group);
+    logger.info(`[group] CERMIN-CLOUD BERSIH id=${hostUid} host tetap lokal`);
+    return { group, deleted: false, removedRemote };
+  });
+}
+
 async function handleDisconnect(accountId) {
   try {
     const res = await leave(accountId, EGroupLeaveReason.OFFLINE);
@@ -644,5 +846,7 @@ module.exports = {
   refreshMemberPet,
   resetReadyForNextMatch,
   runOp,
-  handleDisconnect
+  handleDisconnect,
+  mirrorCloudRoster,
+  clearCloudMirror
 };

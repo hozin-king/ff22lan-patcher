@@ -8,10 +8,33 @@
 
 const { EProtocol, EGroup, EGroupErr, EGroupLeaveReason, EMatchmaking } = require('../protocol');
 const groups = require('../groups');
+const roommaps = require('../_roommaps');
 const matchmaker = require('../matchmaker');
 const { stopGroupMatchmaking, stopIfQueueEmpty } = require('../_stopMatchmaking');
 const { getRepo } = require('../../db/repo');
 const { getBus } = require('../../bus/instance');
+const socialCloud = require('../../utils/socialCloud');
+
+// Lobby jarak jauh via social cloud (presence/undangan/roster).
+// Kegagalan cloud tidak pernah menggagalkan aksi lokal: panggilan
+// cermin fire-and-forget, kecuali invite/accept/join jarak jauh
+// yang memang butuh jawaban cloud untuk sukses/gagal jujur.
+function cloudModes(group) {
+  return {
+    game_mode: group.game_mode,
+    match_mode: group.match_mode,
+    group_mode: group.group_mode,
+    map_ids: group.map_ids
+  };
+}
+function cloudFire(promise) {
+  if (promise && typeof promise.catch === 'function') promise.catch(() => {});
+}
+async function isLocalOnline(uid) {
+  const bus = getBus();
+  if (!bus) return false;
+  try { return !!(await bus.getNode(uid)); } catch (_) { return false; }
+}
 const dummy = require('../../handlers/_dummy');
 // Overlay: GROUP START stamps the reachable match host (ctx.localAddress,
 // see matchmaker header) and never queues dummy teammates (no session;
@@ -36,7 +59,9 @@ async function resolveGroupMemberAccounts(group, callerAccount) {
   const out = [];
   const callerId = Number(callerAccount.uid || callerAccount.account_id || 0);
   for (const m of (group.members || [])) {
-    if (Number(m.account_id) === callerId) {
+    if (m.remote) {
+      continue; // anggota cloud jauh: tidak ikut antrean match lokal
+    } else if (Number(m.account_id) === callerId) {
       out.push(callerAccount);
     } else if (dummy.enabled() && dummy.isDummyPlayerId(m.account_id)) {
       continue; // dummy teammate: bots fill the seat, never queue them
@@ -68,6 +93,7 @@ const createHandler = {
   async handler(reqObj, ctx) {
     return groups.runOp(ctx, async () => {
       const group = await groups.create(ctx.account, reqObj);
+      cloudFire(socialCloud.cloudCreateLobby(ctx.account, cloudModes(group)));
       return groups.toGroupInfo(group);
     });
   }
@@ -80,6 +106,27 @@ const inviteHandler = {
   resType: 'tcp.Empty',
   async handler(reqObj, ctx) {
     return groups.runOp(ctx, async () => {
+      const inviteeId = Number(reqObj.invitee_id || reqObj.account_id || 0);
+      if (inviteeId && inviteeId !== Number(ctx.account.uid)
+          && socialCloud.enabled() && !(await isLocalOnline(inviteeId))) {
+        // Invitee tidak online lokal: undang lewat cloud, bukan
+        // error INVITEEALREADYOFFLINE. Online lokal = perilaku lama.
+        const group = await groups.getByAccount(ctx.account.uid);
+        if (!group) throw new groups.GroupError(EGroupErr.NOTINGROUP);
+        if ((group.members || []).some(
+          (m) => Number(m.account_id) === inviteeId)) {
+          throw new groups.GroupError(EGroupErr.INVITEEALREADYINGROUP);
+        }
+        if ((group.members || []).length
+            >= groups.capacityForMode(group.group_mode)) {
+          throw new groups.GroupError(EGroupErr.REACHMAXMEMBER);
+        }
+        const sent = await socialCloud.inviteToLobby(
+          ctx.account, inviteeId, cloudModes(group));
+        if (!sent) throw new groups.GroupError(EGroupErr.INVITEEALREADYOFFLINE);
+        ctx.logger.info(`[social] undang-lobby-cloud uid=${ctx.account.uid} -> ${inviteeId}`);
+        return {};
+      }
       await groups.invite(ctx.account, reqObj);
       return {};
     });
@@ -93,6 +140,20 @@ const acceptHandler = {
   resType: 'tcp.Empty',
   async handler(reqObj, ctx) {
     return groups.runOp(ctx, async () => {
+      const hostId = Number(reqObj.group_id || reqObj.inviter_account_id || 0);
+      const pending = hostId
+        ? socialCloud.getPendingInvite(ctx.account.uid, hostId) : null;
+      if (pending) {
+        const lobby = await socialCloud.acceptInvite(ctx.account, pending);
+        if (!lobby) throw new groups.GroupError(EGroupErr.JOINNONEXISTENTGROUP);
+        const group = await groups.get(hostId);
+        if (group) {
+          groups.broadcast(group, null, EGroup.JOIN_NTF,
+            'tcp.GroupInfo', groups.toGroupInfo(group));
+        }
+        ctx.logger.info(`[social] gabung-lobby-cloud uid=${ctx.account.uid} host=${hostId} anggota=${group ? (group.members || []).length : 0}`);
+        return {};
+      }
       const { group, already } = await groups.accept(ctx.account, reqObj);
       const info = groups.toGroupInfo(group);
       // Push JOIN_NTF (cmd=6) to ALL members including the joiner so OnMsgGroup_JoinNtf
@@ -117,7 +178,11 @@ const refuseHandler = {
   subcmd: EGroup.REFUSE,
   reqType: 'tcp.GroupRefuseReq',
   resType: 'tcp.Empty',
-  async handler(_reqObj, _ctx) {
+  async handler(reqObj, ctx) {
+    const hostId = Number((reqObj && reqObj.group_id) || 0);
+    const pending = hostId
+      ? socialCloud.getPendingInvite(ctx.account.uid, hostId) : null;
+    if (pending) cloudFire(socialCloud.declineInvite(ctx.account, pending));
     return {};
   }
 };
@@ -129,6 +194,8 @@ const leaveHandler = {
   resType: 'tcp.Empty',
   async handler(_reqObj, ctx) {
     await matchmaker.cancel(ctx.account.uid);
+    const before = await groups.getByAccount(ctx.account.uid).catch(() => null);
+    const cloudLobbyId = before && before.cloud_lobby_id;
     const res = await groups.leave(ctx.account.uid, EGroupLeaveReason.NORMAL);
     if (res && !res.dismissed) {
       groups.broadcast(res.group, ctx.account.uid, EGroup.LEAVE_NTF, 'tcp.GroupLeaveNtf', {
@@ -138,6 +205,9 @@ const leaveHandler = {
       });
       // Leaver was the only queued member: end survivors' cycle.
       await stopIfQueueEmpty(res.group, ctx.account.uid);
+    }
+    if (cloudLobbyId != null || socialCloud.getActiveLobby(ctx.account.uid)) {
+      cloudFire(socialCloud.leaveLobby(ctx.account, cloudLobbyId));
     }
     return {};
   }
@@ -165,6 +235,7 @@ const readyHandler = {
   async handler(reqObj, ctx) {
     return groups.runOp(ctx, async () => {
       const group = await groups.setReady(ctx.account.uid, reqObj.ready);
+      cloudFire(socialCloud.readyLobby(ctx.account, !!reqObj.ready));
       if (!reqObj.ready) {
         // Un-readying while the party is searching cancels the queue
         // for everybody (previously only the dummy-captain path did;
@@ -217,6 +288,11 @@ const startHandler = {
     return groups.runOp(ctx, async () => {
       const group = await groups.get(reqObj.group_id) || await groups.getByAccount(ctx.account.uid);
       if (!group) throw new groups.GroupError(EGroupErr.NOTINGROUP);
+      const remoteCount = (group.members || []).filter((m) => m.remote).length;
+      if (remoteCount) {
+        ctx.logger.info(`[social] start uid=${ctx.account.uid} group=${group.id} remote-dilewati=${remoteCount} (match jarak jauh butuh LAN/VPN)`);
+      }
+      cloudFire(socialCloud.startLobby(ctx.account));
       await groups.setMatchmakingState(group.id, true);
       const info = groups.toGroupInfo(group);
       const mode = modeFromGroup(group, ctx);
@@ -235,7 +311,7 @@ const startHandler = {
       // write lands, or a fast cancel hdel could run first and the
       // enqueue hset would resurrect the cancelled queue.
       await matchmaker.enqueueParty(accounts, mode, group.id, availableByAccount);
-      const avgWait = matchmaker.isTrainingMode(mode) ? 0 : 15;
+      const avgWait = matchmaker.isTrainingMode(mode) ? 0 : (matchmaker.isBRRankedLan(mode) ? matchmaker.BR_RANKED_AVG_WAIT_SEC : 15);
       groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
         group_info: info,
         avg_wait_time_sec: avgWait
@@ -336,6 +412,7 @@ const changeAvailMapsHandler = {
   async handler(reqObj, ctx) {
     return groups.runOp(ctx, async () => {
       const group = await groups.changeAvailableMaps(ctx.account.uid, reqObj.group_id, reqObj.available_maps);
+      roommaps.rememberDownloaded(ctx.account, reqObj.available_maps);
       groups.broadcast(group, null, EGroup.CHANGEAVAILABLEMAPS_NTF, 'tcp.GroupChangeAvailableMapsNtf', {
         account_id: Number(ctx.account.uid),
         available_maps: Array.isArray(reqObj.available_maps) ? reqObj.available_maps : []
@@ -352,6 +429,23 @@ const joinHandler = {
   resType: 'tcp.Empty',
   async handler(reqObj, ctx) {
     return groups.runOp(ctx, async () => {
+      const participantId = Number(
+        reqObj.participant_id || reqObj.partic_group_id || 0);
+      if (participantId && participantId !== Number(ctx.account.uid)
+          && socialCloud.enabled() && !(await isLocalOnline(participantId))) {
+        const lobbyId = await socialCloud.findKnownLobbyId(
+          ctx.account, participantId).catch(() => null);
+        if (lobbyId != null) {
+          const lobby = await socialCloud.joinLobby(ctx.account, lobbyId);
+          if (!lobby) throw new groups.GroupError(EGroupErr.JOINNONEXISTENTGROUP);
+          const group = await groups.get(participantId);
+          if (group) {
+            groups.broadcast(group, null, EGroup.JOIN_NTF,
+              'tcp.GroupInfo', groups.toGroupInfo(group));
+          }
+          return {};
+        }
+      }
       const res = await groups.joinRequestOrAccept(ctx.account, reqObj);
       if (res.mode === 'joined') {
         const info = groups.toGroupInfo(res.group);

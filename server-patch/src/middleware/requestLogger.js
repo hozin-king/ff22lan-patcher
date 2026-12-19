@@ -3,15 +3,15 @@
 /**
  * Pencatat request HTTP.
  *
- * Ringkasan satu baris lewat logger (console + LOG_FILE + full log):
+ * Ringkas (audit log): request sukses cepat = SATU baris ringkasan
+ * lewat logger (console + LOG_FILE + full log):
  *   [http] POST   /MajorLogin -> 200 (3.21ms)
- * Rincian lengkap hanya ke berkas full log: http.start (debug) dan
- * http.finish / http.aborted dengan method, URL teredaksi, status, elapsed,
- * alamat klien, endpoint/reqType, dan req/res terdekode (protobuf) atau
- * body JSON — semuanya melewati redaksi fullLog (token/secret/password/
- * nonce/signature/private/JWT tidak pernah tertulis). Body mentah
- * terenkripsi tidak pernah dicatat; payload yang ditandai
- * req.sensitivePayload hanya dicatat keberadaannya.
+ * Rincian http.finish/http.aborted (method, URL teredaksi, status,
+ * elapsed, klien, endpoint/reqType, req/res terdekode teredaksi) hanya
+ * untuk yang penting: status >=400, aborted, lambat (>1 dtk), atau
+ * endpoint login/matchmaking/agora/mic. http.start hanya bila
+ * FF22_HTTP_DEBUG=1. Body mentah terenkripsi tidak pernah dicatat;
+ * payload req.sensitivePayload hanya dicatat keberadaannya.
  */
 
 const logger = require('../logger');
@@ -28,14 +28,16 @@ module.exports = function applyRequestLogger(app) {
     const remote = (req.socket && req.socket.remoteAddress) || req.ip || undefined;
     const url = fullLog.redactString(req.originalUrl || req.url || '');
 
-    fullLog.debug('http', 'http.start', {
-      id,
-      method: req.method,
-      url,
-      remote,
-      contentLength: req.headers && req.headers['content-length'],
-      userAgent: req.headers && req.headers['user-agent']
-    });
+    if (process.env.FF22_HTTP_DEBUG === '1') {
+      fullLog.debug('http', 'http.start', {
+        id,
+        method: req.method,
+        url,
+        remote,
+        contentLength: req.headers && req.headers['content-length'],
+        userAgent: req.headers && req.headers['user-agent']
+      });
+    }
 
     let logged = false;
     const finish = (aborted) => {
@@ -80,7 +82,12 @@ module.exports = function applyRequestLogger(app) {
       } else if (Buffer.isBuffer(req.body) && req.body.length) {
         fields.bodyBytes = req.body.length;
       }
+      const important = aborted || res.statusCode >= 400 || elapsedMs > 1000
+        || /login|matchmaking|agora|mic/i.test(
+          String(req.endpointName || '') + ' ' + url);
+      if (!important) return; // sukses rutin: baris ringkasan saja
       if (aborted) fullLog.warn('http', 'http.aborted', fields);
+      else if (res.statusCode >= 400) fullLog.warn('http', 'http.finish', fields);
       else fullLog.info('http', 'http.finish', fields);
     };
 

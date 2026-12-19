@@ -73,24 +73,41 @@ assert(fs.readFileSync(logFile, 'utf8').includes('current request'), 'LOG_FILE i
 // requestLogger: req/res tiruan, body terdekode teredaksi.
 let middleware;
 applyRequestLogger({ use: (fn) => { middleware = fn; } });
-const req = {
-  method: 'POST',
-  originalUrl: '/MajorLogin?token=url-abc',
-  headers: { 'user-agent': 'test' },
-  socket: { remoteAddress: '127.0.0.1' },
-  endpointName: 'MajorLogin',
-  reqTypeName: 'LoginReq',
-  decodedRequest: { open_id: 'guest1', login_token: 'req-abc' },
-  decodedResponse: { token: 'res-abc', uid: 10000001 }
-};
-const res = new EventEmitter();
-res.statusCode = 200;
-res.writableFinished = true;
-middleware(req, res, () => {});
-res.emit('finish');
-const afterHttp = fs.readFileSync(fullPath, 'utf8');
-assert(afterHttp.includes('http.start') && afterHttp.includes('http.finish'));
-assert(afterHttp.includes('guest1') && afterHttp.includes('10000001'));
+function fakeHttp(endpointName, url, statusCode, decoded) {
+  const req = {
+    method: 'POST', originalUrl: url,
+    headers: { 'user-agent': 'test' },
+    socket: { remoteAddress: '127.0.0.1' },
+    endpointName, reqTypeName: 'Req',
+    decodedRequest: decoded, decodedResponse: { uid: 10000001 }
+  };
+  const res = new EventEmitter();
+  res.statusCode = statusCode;
+  res.writableFinished = true;
+  middleware(req, res, () => {});
+  res.emit('finish');
+}
+// Sukses rutin non-login: satu baris ringkasan, tanpa http.start/finish
+// dan tanpa isi req/res (noise dipotong).
+const finishBefore = fs.readFileSync(fullPath, 'utf8').split('http.finish').length;
+fakeHttp('GetActivityDesc', '/GetActivityDesc?token=url-abc', 200,
+  { open_id: 'guest-rutin', login_token: 'req-abc' });
+let afterHttp = fs.readFileSync(fullPath, 'utf8');
+assert(!afterHttp.includes('http.start'), 'http.start mati tanpa FF22_HTTP_DEBUG');
+assert.strictEqual(afterHttp.split('http.finish').length, finishBefore,
+  'sukses rutin tanpa http.finish baru');
+assert(!afterHttp.includes('guest-rutin'), 'isi req rutin tidak dicatat');
+assert(afterHttp.includes('/GetActivityDesc'), 'baris ringkasan HTTP tetap ada');
+// Login penting + error: rincian http.finish tetap, tetap teredaksi.
+fakeHttp('MajorLogin', '/MajorLogin?token=url-abc', 200,
+  { open_id: 'guest1', login_token: 'req-abc' });
+fakeHttp('GetActivityDesc', '/GetActivityDesc', 500,
+  { open_id: 'guest-error', password: 'res-abc' });
+afterHttp = fs.readFileSync(fullPath, 'utf8');
+assert(afterHttp.includes('http.finish'), 'login/error tetap http.finish');
+assert(afterHttp.includes('guest1') && afterHttp.includes('guest-error'),
+  'rincian login + error tetap tercatat');
+assert(afterHttp.includes('10000001'));
 for (const secret of ['url-abc', 'req-abc', 'res-abc']) {
   assert(!afterHttp.includes(secret), `rahasia HTTP bocor: ${secret}`);
 }

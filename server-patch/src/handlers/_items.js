@@ -14,7 +14,11 @@
  * (bukan saat bootstrap, dan lewat fs — bukan require — supaya teks JSON
  * mentah bisa di-GC), lalu hanya menyimpan bentuk kompak:
  *   - allIds: Set semua id unik
- *   - baseIds: id baris "base" unlock-all, urutan + duplikat persis data
+ *   - baseIds: id baris "base" unlock-all, urutan data, TANPA duplikat
+ *     (items.json punya 1.309 baris duplikat id, 132 di antaranya lolos
+ *     filter base; semua baris duplikat byte-identik, jadi kemunculan
+ *     pertama menang dan respons backpack tidak lagi membawa entri
+ *     ganda — laporan Kas "data duplikat")
  *   - cntById: hanya id dengan cnt/history_owned_cnt != 1
  *   - rowById: hanya baris yang menyimpang dari templat di atas (utuh)
  * itemFor(id) merekonstruksi objek baris persis seperti data aslinya.
@@ -45,6 +49,7 @@ function load() {
   const raw = JSON.parse(fs.readFileSync(ITEMS_PATH, 'utf8')).items;
   const allIds = new Set();
   const baseRows = [];
+  const baseSeen = new Set();
   const cntById = new Map();
   const rowById = new Map();
   for (const item of raw) {
@@ -65,10 +70,12 @@ function load() {
     const pfx = String(id).slice(0, 3);
     const isEvoSkin = EVO_SKIN_RE.test(String(id));
     if (SKIP_PREFIXES.has(pfx) || ((id % 100000) > 32000 && !isEvoSkin)) continue;
+    if (baseSeen.has(id)) continue; // baris duplikat items.json: sekali saja
+    baseSeen.add(id);
     baseRows.push(item);
   }
   catalog = { allIds, baseIds: [], baseRowOverrides: new Map(), cntById, rowById };
-  // baseIds mempertahankan urutan + duplikat; baris base yang tidak sama
+  // baseIds mempertahankan urutan data tanpa duplikat; baris base yang tidak sama
   // dengan rekonstruksi itemFor(id) disimpan utuh per indeks.
   baseRows.forEach((item, i) => {
     const id = Number(item.id);
@@ -100,7 +107,7 @@ function itemFor(id) {
   };
 }
 
-/** Objek baris base ke-i (urutan + duplikat persis data). */
+/** Objek baris base ke-i (urutan data, tanpa duplikat). */
 function baseItemAt(i) {
   const c = load();
   return c.baseRowOverrides.get(i) || itemFor(c.baseIds[i]);

@@ -28,6 +28,8 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ff22-dummy-social-'));
 process.env.DB_FILE = path.join(tmpDir, 'test.db');
 
 const dummy = require('../src/handlers/_dummy');
+const { getBus } = require('../src/bus/instance');
+const { EProtocol } = require('../src/tcp/protocol');
 const activity = require('../src/handlers/_dummy_activity');
 const { lookup } = require('../src/protocol/protos');
 
@@ -112,13 +114,31 @@ const T0 = Math.floor(Date.now() / PERIOD) * PERIOD + 1000; // inside a bucket
   const social = require('../src/handlers/DummySocial');
   const byEndpoint = Object.fromEntries(social.endpoints.map((e) => [e.endpoint, e.handler]));
 
-  // Friend request list contains the pending dummy; confirm accepts them.
-  const reqList = await require('../src/handlers/GetFriendRequestList').handler({}, ctx);
-  assert.strictEqual(reqList.infos.length, 1);
-  assert.ok(dummy.isDummyPlayerId(reqList.infos[0].account_id));
+  // v2.23.0: daftar HTTP GetFriendRequestList dummy dipertahankan,
+  // tetapi touch() tidak lagi menerbitkan push TCP REQUEST_NTF
+  // (protocol=6 cmd=1) yang mendahului ProtoException di perangkat.
+  const bus = getBus();
+  const pushes223 = [];
+  const origPublish223 = bus.publishPS.bind(bus);
+  bus.publishPS = async (type, payloadType, obj) => {
+    if (type === 'gw.push') pushes223.push(obj);
+    return origPublish223(type, payloadType, obj);
+  };
+  let friendsBefore; let reqList;
+  try {
+    friendsBefore = await require('../src/handlers/GetFriend').handler({}, ctx);
+    reqList = await require('../src/handlers/GetFriendRequestList').handler({}, ctx);
+  } finally {
+    bus.publishPS = origPublish223;
+  }
+  assert.strictEqual(
+    pushes223.filter((p) => p.protocol === EProtocol.FRIEND).length, 0,
+    'touch() tidak menerbitkan push protocol=6');
+  const pendingId = activity.pendingFriendRequestId(account);
+  assert.ok(dummy.isDummyPlayerId(pendingId), 'pending dummy exists via GetFriend poll');
+  assert.strictEqual(reqList.infos.length, 1, 'daftar HTTP dummy dipertahankan');
+  assert.strictEqual(Number(reqList.infos[0].account_id), pendingId);
   roundTrip('AccountInfoBasicBundleRes', reqList);
-  const pendingId = reqList.infos[0].account_id;
-  const friendsBefore = await require('../src/handlers/GetFriend').handler({}, ctx);
   assert.ok(!friendsBefore.friends.some((f) => f.account_id === pendingId), 'pending requester not a friend yet');
   assert.ok(account.liked > 10, 'periodic likes landed via poll');
   const confirmed = await require('../src/handlers/ConfirmFriendRequest').handler({ adder: pendingId }, ctx);
@@ -131,10 +151,14 @@ const T0 = Math.floor(Date.now() / PERIOD) * PERIOD + 1000; // inside a bucket
   // Decline path (fresh account): requester disappears from friends.
   const accD = makeAccount({ uid: 10000004, account_id: 10000004 });
   const ctxD = makeCtx(accD);
+  await require('../src/handlers/GetFriend').handler({}, ctxD);
+  const pendingD = activity.pendingFriendRequestId(accD);
+  assert.ok(dummy.isDummyPlayerId(pendingD), 'pending dummy for decline path');
   const reqD = await require('../src/handlers/GetFriendRequestList').handler({}, ctxD);
-  await require('../src/handlers/DeclineFriendRequest').handler({ adder: reqD.infos[0].account_id }, ctxD);
+  assert.strictEqual(reqD.infos.length, 1, 'daftar HTTP dummy ada juga di jalur decline');
+  await require('../src/handlers/DeclineFriendRequest').handler({ adder: pendingD }, ctxD);
   const friendsD = await require('../src/handlers/GetFriend').handler({}, ctxD);
-  assert.ok(!friendsD.friends.some((f) => f.account_id === reqD.infos[0].account_id));
+  assert.ok(!friendsD.friends.some((f) => f.account_id === pendingD));
 
   // SendMatchLikeInfo: deduped per match+receiver, echo response.
   const likeReq = {

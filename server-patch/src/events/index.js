@@ -9,7 +9,7 @@ const {
   computeRankFromPoints,
   ensureAccountRankSeason
 } = require('../db/rank');
-const { minExpForLevel, levelForExp, ensureProgressiveLevel } = require('../db/level');
+const { MAX_LEVEL, minExpForLevel, levelForExp, ensureProgressiveLevel } = require('../db/level');
 const player = require('../db/player');
 const accountsDb = require('../db/accounts');
 const {
@@ -908,9 +908,161 @@ async function redeemDiamond3Lv47Code(playerKey, code) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Kode redeem lokal: BACKSOUNDALL -> semua backsound/musik latar.
+// ID hanya dari config/items.json rentang 913000000-913999999 yang
+// dikenal klien 1.70: sub-id <=32000 (913000001..913000006, 6 lagu).
+// 108 ID 913033001..913047011 adalah item post-OB30 dari items.json
+// versi game lebih baru; klien tidak punya asetnya dan membuangnya
+// diam-diam di koleksi MUSIC (laporan Kas 19 Des 2026: grant 114
+// hanya tampil sedikit). Grant lama yang sudah menyimpan ID itu
+// dibersihkan saat redeem ulang. Grant yang
+// belum dimiliki saja (cnt 1), idempoten: redeem ulang granted=0
+// tanpa duplikat. Diterima di portal /events/redeem maupun
+// /events/unlock-all (redeemAnyCode memeriksa kode ini sebelum
+// dispatch mode). Kode salah ditolak tanpa perubahan.
+// ---------------------------------------------------------------------------
+const BACKSOUND_ALL_CODE = 'BACKSOUNDALL';
+const BACKSOUND_IDS = (() => {
+  try {
+    const items = require('../../config/items.json').items || [];
+    return [...new Set(items.map((i) => Number(i && i.id))
+      .filter((id) => id >= 913000000 && id <= 913999999 && (id % 100000) <= 32000))]
+      .sort((a, b) => a - b);
+  } catch (_) { return []; }
+})();
+
+async function redeemBacksoundAllCode(playerKey, code) {
+  const uid = findAccountUidByKey(playerKey);
+  if (!uid) {
+    return { ok: false, error: 'Player not found. Enter a valid UID or Nickname (log in at least once first).' };
+  }
+  const cleanCode = String(code || '').trim().toUpperCase();
+  if (cleanCode !== BACKSOUND_ALL_CODE) {
+    return { ok: false, error: 'Invalid backsound code. Check the code and try again.' };
+  }
+  return withAccountLock(uid, async () => {
+    const acc = player.getById(uid);
+    if (!acc) return { ok: false, error: 'Account could not be loaded.' };
+    const alreadyRedeemed = !!acc.backsound_all_redeemed_at;
+    // Bersihkan baris duplikat lagu yang sudah terlanjur tersimpan
+    // (unlock-all lama) supaya koleksi tampil sekali per lagu.
+    if (acc.backpack && Array.isArray(acc.backpack.items)) {
+      const seenMusic = new Set();
+      acc.backpack.items = acc.backpack.items.filter((it) => {
+        const id = Number(it && it.id);
+        if (id < 913000000 || id > 913999999) return true;
+        if ((id % 100000) > 32000) return false; // post-OB30, tak dikenal klien
+        if (seenMusic.has(id)) return false;
+        seenMusic.add(id);
+        return true;
+      });
+    }
+    const missing = BACKSOUND_IDS
+      .filter((id) => itemCount(acc, id) <= 0)
+      .map((id) => ({ id, cnt: 1 }));
+    const granted = missing.length
+      ? grantRewards(acc, { items: missing })
+      : { touchedItemIds: [] };
+    if (!alreadyRedeemed) {
+      acc.backsound_all_redeemed_code = BACKSOUND_ALL_CODE;
+      acc.backsound_all_redeemed_at = Date.now();
+    }
+    if (missing.length || !alreadyRedeemed) {
+      pushSystemMail(acc, {
+        dedupeKey: `backsound_all_${uid}`,
+        title: 'All Backsound Unlocked!',
+        content: `Kode ${BACKSOUND_ALL_CODE} diterima: ${BACKSOUND_IDS.length} backsound/musik latar terbuka di akunmu.`
+      });
+    }
+    player.save(acc);
+    if (granted.touchedItemIds && granted.touchedItemIds.length) {
+      await publishBackpackItems(acc, granted.touchedItemIds);
+    }
+    await publishPlayerUpdated(uid);
+    // Backsound dimiliki+terpilih naik ke cloud (antre offline;
+    // akun belum auth gateway tersinkron saat login berikutnya).
+    try { require('../utils/socialCloud').syncBacksoundSoon(acc); } catch (_) {}
+    return {
+      ok: true,
+      event: 'backsound_all',
+      uid: Number(acc.uid),
+      nickname: acc.nickname || `Player_${uid}`,
+      code: cleanCode,
+      backsoundUnlocked: BACKSOUND_IDS.length,
+      backsoundGranted: missing.length,
+      alreadyRedeemed
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Kode redeem lokal: HEROICEMBLEMALL -> Heroic Emblem BR + CS semua
+// season dari S1 tampil penuh di profil (GetHeroicInfo
+// br_reached_season/cs_reached_season). Season 1..18 adalah rentang
+// tema/emblem yang dikenal klien 1.70 (db/rank.js RANK_SEASON_THEMES
+// S7..S18 + season awal). Idempoten, diterima di /events/redeem dan
+// /events/unlock-all.
+// ---------------------------------------------------------------------------
+const HEROIC_EMBLEM_ALL_CODE = 'HEROICEMBLEMALL';
+const HEROIC_EMBLEM_SEASONS = Array.from({ length: 18 }, (_, i) => i + 1);
+
+async function redeemHeroicEmblemAllCode(playerKey, code) {
+  const uid = findAccountUidByKey(playerKey);
+  if (!uid) {
+    return { ok: false, error: 'Player not found. Enter a valid UID or Nickname (log in at least once first).' };
+  }
+  const cleanCode = String(code || '').trim().toUpperCase();
+  if (cleanCode !== HEROIC_EMBLEM_ALL_CODE) {
+    return { ok: false, error: 'Invalid heroic emblem code. Check the code and try again.' };
+  }
+  return withAccountLock(uid, async () => {
+    const acc = player.getById(uid);
+    if (!acc) return { ok: false, error: 'Account could not be loaded.' };
+    const alreadyRedeemed = !!acc.heroic_emblem_all_redeemed_at;
+    const mergeSeasons = (existing) => {
+      const set = new Set((Array.isArray(existing) ? existing : [])
+        .map((v) => String(v)));
+      for (const s of HEROIC_EMBLEM_SEASONS) set.add(String(s));
+      return [...set].sort((a, b) => (Number(a) || 0) - (Number(b) || 0)
+        || String(a).localeCompare(String(b)));
+    };
+    acc.heroic_seasons_counted = mergeSeasons(acc.heroic_seasons_counted);
+    acc.cs_heroic_seasons_counted = mergeSeasons(acc.cs_heroic_seasons_counted);
+    acc.heroic_seasons_count = HEROIC_EMBLEM_SEASONS.length;
+    acc.cs_heroic_seasons_count = HEROIC_EMBLEM_SEASONS.length;
+    if (!alreadyRedeemed) {
+      acc.heroic_emblem_all_redeemed_code = HEROIC_EMBLEM_ALL_CODE;
+      acc.heroic_emblem_all_redeemed_at = Date.now();
+      pushSystemMail(acc, {
+        dedupeKey: `heroic_emblem_all_${uid}`,
+        title: 'All Heroic Emblems Unlocked!',
+        content: `Kode ${HEROIC_EMBLEM_ALL_CODE} diterima: Heroic Emblem BR + CS Season 1-${HEROIC_EMBLEM_SEASONS.length} terbuka di profilmu.`
+      });
+    }
+    player.save(acc);
+    await publishPlayerUpdated(uid);
+    return {
+      ok: true,
+      event: 'heroic_emblem_all',
+      uid: Number(acc.uid),
+      nickname: acc.nickname || `Player_${uid}`,
+      code: cleanCode,
+      heroicSeasons: HEROIC_EMBLEM_SEASONS.slice(),
+      alreadyRedeemed
+    };
+  });
+}
+
 async function redeemAnyCode(playerKey, code, eventType = '') {
   const mode = String(eventType || '').trim().toLowerCase();
   const cleanCode = String(code || '').trim().toUpperCase();
+  if (cleanCode === BACKSOUND_ALL_CODE) {
+    return redeemBacksoundAllCode(playerKey, code);
+  }
+  if (cleanCode === HEROIC_EMBLEM_ALL_CODE) {
+    return redeemHeroicEmblemAllCode(playerKey, code);
+  }
   if (mode === 'diamond3lv47' || mode === 'diamond' || mode === 'rank_level') {
     return redeemDiamond3Lv47Code(playerKey, code);
   }
@@ -973,6 +1125,12 @@ module.exports = {
   DIAMOND3_TIER,
   applyDiamond3Lv47,
   redeemDiamond3Lv47Code,
+  redeemBacksoundAllCode,
+  redeemHeroicEmblemAllCode,
+  HEROIC_EMBLEM_ALL_CODE,
+  HEROIC_EMBLEM_SEASONS,
+  BACKSOUND_ALL_CODE,
+  BACKSOUND_IDS,
   redeemAnyCode,
   autoRedeemAll
 };

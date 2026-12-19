@@ -36,6 +36,7 @@
 
 const dummy = require('../handlers/_dummy');
 const { normalizeAccountRank } = require('../db/rank');
+const moderation = require('./_chatModeration');
 
 // tcp.EProtocol.Proto.CHANNEL / tcp.EChannel.Proto / tcp.EChannel.ChannelType
 const PROTOCOL_CHANNEL = 18;
@@ -268,7 +269,7 @@ function briefProfile(account) {
   let rank = 1;
   try { rank = normalizeAccountRank(account).rank || 1; } catch (e) { /* keep 1 */ }
   return {
-    nickname: String((account && account.nickname) || 'Player').slice(0, 32),
+    nickname: moderation.censorText(String((account && account.nickname) || 'Player').slice(0, 32)).text,
     head_pic: si.head_pic || 902000011,
     banner_id: si.banner_id || 901000036,
     rank,
@@ -282,7 +283,7 @@ function buildTextMsg(account, content, opts = {}) {
     sender_id: Number(account.uid),
     channel_id: Number(opts.channelId) || DEFAULT_WORLD_CHANNEL_ID,
     channel_type: opts.channelType != null ? Number(opts.channelType) : CHANNEL_TYPE_WORLD,
-    content: String(content).slice(0, 240),
+    content: moderation.censorText(String(content).slice(0, 240)).text,
     send_at: Math.floor((opts.nowMs || Date.now()) / 1000),
     group_id: Number(opts.groupId) || 0,
     msg_type: Number(opts.msgType) || 0, // EChannel.MsgType.DEFAULT
@@ -301,7 +302,10 @@ let worldSeeded = false;
 
 function recordWorldMessage(msg) {
   if (!msg || Number(msg.channel_type) !== CHANNEL_TYPE_WORLD) return null;
-  const copy = Object.assign({}, msg, { profile: Object.assign({}, msg.profile || {}) });
+  const copy = Object.assign({}, msg, {
+    content: moderation.censorText(String(msg.content || '')).text,
+    profile: Object.assign({}, msg.profile || {})
+  });
   worldHistoryStore.push(copy);
   while (worldHistoryStore.length > WORLD_HISTORY_MAX) worldHistoryStore.shift();
   return copy;
@@ -382,7 +386,12 @@ function replayWorldHistory(gateway, entry, opts = {}) {
   const lang = entry.worldLang || 'id';
   let sent = 0;
   for (const msg of worldHistory(opts.limit || WORLD_HISTORY_REPLAY)) {
-    const copy = Object.assign({}, msg, { channel_id: channelId, channel_lang: lang });
+    if (moderation.isHidden(entry.account && entry.account.uid, msg.sender_id, CHANNEL_TYPE_WORLD)) continue;
+    if (moderation.isMessageHidden(msg.sender_id, msg.content)) continue;
+    const copy = Object.assign({}, msg, {
+      channel_id: channelId, channel_lang: lang,
+      content: moderation.censorText(String(msg.content || '')).text
+    });
     if (gateway.notifyEntry(entry, PROTOCOL_CHANNEL, SUBCMD_TEXT_MSG_NTF, 'tcp.TextMsgReq', copy)) sent += 1;
   }
   return sent;
@@ -460,6 +469,9 @@ function broadcastViaGateway(gateway, msg) {
   if (gateway.chatSessions) for (const entry of gateway.chatSessions.values()) consider(entry, true);
   let sent = 0;
   for (const { entry } of byUid.values()) {
+    if (moderation.isHidden(entry.account.uid, msg.sender_id, CHANNEL_TYPE_WORLD)) continue;
+    if (Number(entry.account.uid) !== Number(msg.sender_id)
+        && moderation.isMessageHidden(msg.sender_id, msg.content)) continue;
     const copy = Object.assign({}, msg, {
       channel_id: Number(entry.worldChannelId) || msg.channel_id,
       channel_lang: entry.worldLang || msg.channel_lang

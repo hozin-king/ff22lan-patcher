@@ -1,0 +1,105 @@
+name: Build Universal Patcher
+
+# Auto-rebuild: hanya saat berkas yang memengaruhi APK berubah.
+# Perubahan README/dokumen saja tidak membakar menit Actions.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app-src/**"
+      - "server-minimal-gm/**"
+      - "server-patch/**"
+      - "classes3-patched.dex"
+      - "classes3-minimal.dex"
+      - "classes3-minimal-gm.dex"
+      - ".github/workflows/build-patcher.yml"
+  workflow_dispatch:
+
+# Hemat menit: commit baru membatalkan run lama yang belum selesai.
+concurrency:
+  group: build-patcher-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # Patcher ini tanpa Gradle/Rust (javac+d8+aapt2), jadi cache
+      # Gradle/Rust tidak dipakai: hanya JDK 17 + SDK bawaan runner.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Android SDK tambahan
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ff22lan-sdk
+          key: ff22lan-sdk-34-${{ hashFiles('app-src/build.sh') }}
+
+      - name: Siapkan build-tools 34 bila belum ada
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
+          if [ ! -x "$SDK/build-tools/34.0.0/apksigner" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+              "build-tools;34.0.0" "platforms;android-34" >/dev/null
+          fi
+
+      - name: Tes modul
+        run: bash app-src/test/run-module-tests.sh
+
+      - name: Baca versi dari manifest
+        id: ver
+        run: |
+          CODE=$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' app-src/AndroidManifest.xml | head -1)
+          NAME=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app-src/AndroidManifest.xml | head -1)
+          test -n "$CODE" && test -n "$NAME"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "apk=Universal Patcher v$NAME.apk" >> "$GITHUB_OUTPUT"
+
+      # Keystore dari Secret bila diisi; bila kosong memakai keystore
+      # tertanam di repo PRIVATE ini (kunci yang sama agar bisa upgrade).
+      - name: Siapkan keystore tanda tangan
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keystore.p12"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/keystore.p12" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build APK release bertanda tangan
+        env:
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: bash app-src/build.sh "${{ steps.ver.outputs.apk }}"
+
+      - name: Terbitkan rilis otomatis
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: patcher-v${{ steps.ver.outputs.name }}
+          APK: ${{ steps.ver.outputs.apk }}
+        run: |
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          NOTES="Universal Patcher v${{ steps.ver.outputs.name }} (versionCode ${{ steps.ver.outputs.code }}) — build otomatis dari commit $GITHUB_SHA. SHA-256: $SHA"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$APK" \
+              --title "Universal Patcher v${{ steps.ver.outputs.name }}" \
+              --notes "$NOTES"
+          fi

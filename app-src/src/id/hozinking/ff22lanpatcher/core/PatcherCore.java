@@ -65,6 +65,55 @@ public final class PatcherCore {
                     "lib/arm64-v8a/libff22guard.so",
                     MatchServerPatches.ENTRY_NAME));
     public static final String OVERLAY_PREFIX = "assets/ff22patch/";
+    /** Penanda APK hasil patch minimal lama; ditolak sebagai input. */
+    public static final String MINIMAL_PREFIX = "assets/ff22patch-minimal/";
+    /** Overlay mode Patch Minimal+Mabar (nama aset lama dipertahankan). */
+    public static final String MINIMAL_GM_PREFIX =
+            "assets/ff22patch-minimal-gm/";
+    // Hash classes3.dex yang dikenal untuk rantai dua langkah
+    // (Kas 19 Des 2026): Minimal+Mabar TIDAK menghapus login, hapus
+    // login tombol sendiri, boleh di-patch lagi sesudahnya (dan
+    // sebaliknya). Keadaan input dikenali dari hash dex persis.
+    private static final Set<String> DEX_ORIGINAL = new HashSet<String>(
+            Arrays.asList(
+            "0063e638f435a33c602460d9e90e8cde0e57625bfacde5017b63a35b63484440"));
+    private static final Set<String> DEX_LOGIN_ONLY = new HashSet<String>(
+            Arrays.asList(
+            "d100a79f8c31448d147ecfc6f0b1256d120fcbbb47d6faefafccf449029c0953"));
+    private static final Set<String> DEX_MABAR_ONLY = new HashSet<String>(
+            Arrays.asList(
+            "5d63d0d8e2a4777770ffcf7371ac36fbe0dceb99d09d28d98974cc2de43c2332",
+            "185b18d6ecb731a18986e160a8f738f149dd7ad633e1fc7cdbaf447125b71f88",
+            "0e44909297bc9d93d6d3868c94037c108579a2326859d8f6188add4c465ac82d",
+            "5a3110500a84e0f5db6790e9bc2390a65ea2025db00cb4dcd01290dd60433180",
+            "bc4e706dc2f06974da3e681ae18ac0cac554bc184e627aae50db900c0519fa6f",
+            "5a24c74ed483fb9398be8f286ecd0b9ac6cb26f12aec9584c9552a4c139bbe25",
+            "b3a5e6b600fafc4f3075fafd8899e412ca07195ddd11dc8dc6206d78208d4113",
+            "e371ebdaa0df7a1e62e43e35454e853bb0208401188427fd2f294210e65f0791",
+            "0f94269ad755c419bbb90ba01dc37b64bb97f89e2bb8ca441719b07e5b1a9371",
+            "6f19a47fbc0787c6268257616a0f819f83f9eb54890291ff5f0d68eee83e7b70",
+            "8b7bd60e6ba8ad981b8a16f4f06c365756d20f42361e49de8f15c18d2d85c108",
+            "ccc62b449cb66a91b6f6c9b3f938a410c2401d006e4b49eba075066dbc9339bd",
+            "6c4f9b95e256ded42f428b6d0a7d2a87f822d9df084fba000c86d8465692a382",
+            "c8013c40b8c0c6e5ff4233ef7de66ef26bf8383df28486fe5478cc937ef01777"));
+    private static final Set<String> DEX_LOGIN_MABAR = new HashSet<String>(
+            Arrays.asList(
+            // v2.43 gabungan + v2.42 lama (login+mabar satu tombol)
+            "273dd674b90bb27c3bd2f1b68f50a4fc83b28482acf1fb78b9b9e0c63287fba2",
+            "e0468d3a433450ceedbfa19202a8bfd94d34177dd6cc471d65dae20cbe606a95",
+            "b680685b0adadbec06ff8ed1999efad7867742e7a1c05400759de52ad7ba15ec",
+            "c74c9b72fd9cca00bb7f3450e6d11ae7cebec9d081db7804c8a112a14f62a27a",
+            "6e2da5ab6a0c0fa43ab98a3f2042f93695bbaa908dba41add60c7df68f38fcb4",
+            "3da9d391740380afdbe395cc9730a63b24e7134bad844865a928ed3d02e18bf9",
+            "444962d7ad427100170c1860abec0d7f8e65829386e830bdd0c5541cb5f3b2ad",
+            "758d2dcdf43b15c46a593767206c70bba4732965623c482a3206af9a2d76b22b",
+            "3720f3195602f2bf412840b299962afafcc404d5aa4d5d70833d21049987a607",
+            "adfede982557a1b3818b3b532a1a615b851dbff56d02e3ef7c55bb35d112a320",
+            "0ec86742047d48383cf1b1f9db75eb4e8ea4af7486311d080fe6a0cccfb1ed72",
+            "76d76404586efbfe69c695cfa5d16e431ddf20dcc5012cf54d9edc8267ac883e",
+            "e85dbfe9cb1bdf796d2d99fef1334890739c587b1b703d5c7aad76556cc26f55",
+            "d9faa57cb0b182ae351d53e69cca2347867507a08b32b2987ab08615bcb4ed47",
+            "a3263cac73301987cb52293f57b8130c3225f6eed7681e47092df8d057b0958b"));
     /** Nama APK hasil yang selalu tetap (ditulis atomik oleh pemanggil). */
     public static final String OUTPUT_APK_NAME = AtomicOutputCommitter.OUTPUT_NAME;
     /** Folder hasil default: subfolder Download, bukan root Download. */
@@ -103,6 +152,34 @@ public final class PatcherCore {
         InputStream openOverlay(String relativeName) throws IOException;
 
         InputStream openKeystore() throws IOException;
+
+        /** Dex minimal dari classes3 asli bersih (auto-login saja). */
+        default InputStream openMinimalClasses3Dex() throws IOException {
+            throw new IOException("Aset dex patch minimal tidak tersedia.");
+        }
+
+        /** Dex mabar saja: login asli utuh + applier overlay server. */
+        default InputStream openMabarClasses3Dex() throws IOException {
+            throw new IOException("Aset dex patch mabar tidak tersedia.");
+        }
+
+        /** Dex gabungan (patch login + mabar dua langkah): login awal
+         *  + applier overlay server. Hanya dipakai bila pengguna
+         *  menerapkan kedua tombol secara berurutan. */
+        default InputStream openMinimalGmClasses3Dex() throws IOException {
+            throw new IOException("Aset dex patch minimal+mabar tidak tersedia.");
+        }
+
+        /** Nama relatif berkas overlay minimal+mabar. */
+        default List<String> listMinimalGmOverlay() throws IOException {
+            throw new IOException("Aset overlay minimal+mabar tidak tersedia.");
+        }
+
+        default InputStream openMinimalGmOverlay(String relativeName)
+                throws IOException {
+            throw new IOException("Aset overlay minimal+mabar tidak tersedia.");
+        }
+
     }
 
     public interface Listener {
@@ -126,6 +203,10 @@ public final class PatcherCore {
         public String moduleId;
         public String moduleName;
         public String apkSha256;
+        public boolean minimal;
+        public boolean minimalGm;
+        /** Input hasil patch lama diperbarui ke aset patcher sekarang. */
+        public boolean updatedExistingPatch;
     }
 
     /** Pilihan kesulitan bot training yang ditulis ke APK hasil. */
@@ -137,6 +218,23 @@ public final class PatcherCore {
             OVERLAY_PREFIX + "training-difficulty.txt";
 
     public static final class PatchOptions {
+        /**
+         * Patch minimal dari APK asli bersih: hanya hilangkan login
+         * (auto-login profil lokal). Server asli utuh persis termasuk
+         * version.js: tanpa probe CDN, tanpa manifest lokal, tanpa
+         * overlay, tanpa patch byte libmatchserver.so, dan tanpa
+         * membersihkan folder server/profil/state di perangkat.
+         */
+        public boolean minimal;
+        /**
+         * Patch Minimal+Mabar: server asli bersih + overlay
+         * mabar/social/moderasi/log berbasis asli. Login TIDAK
+         * dihapus (itu tombol Patch Minimal saja); keduanya boleh
+         * diterapkan berurutan dalam urutan apa pun.
+         * Tanpa dummy/marquee/pet, version.js dan download resource
+         * asli, state tidak dibersihkan, tanpa unduh server.
+         */
+        public boolean minimalGm;
         public String trainingDifficulty = DEFAULT_TRAINING_DIFFICULTY;
         /** Kosong = pilih otomatis; terisi = modul itu wajib cocok. */
         public String moduleId;
@@ -563,12 +661,81 @@ public final class PatcherCore {
     public static Result patch(InputSupplier input, OutputSupplier output,
                                PatchAssets assets, File spoolDir,
                                Listener listener, PatchOptions options) throws Exception {
+        boolean wantMabar = options != null && options.minimalGm;
+        boolean wantLogin = options != null && options.minimal && !wantMabar;
+        boolean minimal = wantMabar || wantLogin;
         String difficulty = normalizeDifficulty(
                 options == null ? null : options.trainingDifficulty);
         Validation validation = validate(input, listener,
                 options == null ? null : options.registry,
                 options == null ? null : options.moduleId);
+        // Keadaan input dari hash classes3.dex persis (rantai dua
+        // langkah). Dex tak dikenal = ditolak, bukan ditebak.
+        String inputDex = validation.identity.entrySha256("classes3.dex");
+        boolean inputLogin = DEX_LOGIN_ONLY.contains(inputDex)
+                || DEX_LOGIN_MABAR.contains(inputDex);
+        boolean inputMabar = DEX_MABAR_ONLY.contains(inputDex)
+                || DEX_LOGIN_MABAR.contains(inputDex);
+        boolean knownDex = DEX_ORIGINAL.contains(inputDex)
+                || inputLogin || inputMabar;
+        if (minimal) {
+            for (String entryName : validation.identity.entries) {
+                if (entryName.startsWith(OVERLAY_PREFIX)
+                        || entryName.startsWith(MINIMAL_PREFIX)) {
+                    throw new IOException("APK ini hasil patch penuh/lama ("
+                            + entryName + "). Pilih APK FF22LAN asli, atau "
+                            + "hasil Patch Minimal/Mabar saja.");
+                }
+                if (entryName.startsWith(MINIMAL_GM_PREFIX) && !inputMabar) {
+                    throw new IOException("Overlay mabar ada tetapi dex "
+                            + "tidak dikenal; pilih APK FF22LAN asli.");
+                }
+            }
+            if (!knownDex) {
+                throw new IOException("classes3.dex APK ini tidak dikenal "
+                        + "(bukan asli, bukan hasil Patch Minimal/Mabar). "
+                        + "Pilih APK FF22LAN asli.");
+            }
+            // Patch ulang hasil lama adalah jalur update resmi (Kas
+            // 20 Des 2026): dex dan overlay lama diganti utuh oleh aset
+            // patcher sekarang di bawah, status login/mabar yang sudah
+            // ada dipertahankan, dan patch byte matchserver idempoten.
+            // Menolaknya membuat APK hasil versi lama tidak bisa naik
+            // versi tanpa APK asli, padahal semua bahannya dikenal.
+            if (validation.matchServerPatchesAlreadyApplied > 0
+                    && !inputMabar) {
+                throw new IOException("libmatchserver.so di APK ini sudah "
+                        + "terpatch di luar mode mabar. Pilih APK asli.");
+            }
+        }
+        boolean effLogin = wantLogin || inputLogin;
+        boolean effMabar = wantMabar || inputMabar;
+        boolean minimalGm = minimal && effMabar;
+        boolean updatedExistingPatch = minimal
+                && (inputMabar || inputLogin);
         if (listener != null) {
+            listener.onLog(!minimal
+                    ? "Mode patch: PENUH (server lokal + semua fitur)."
+                    : "Mode patch: "
+                            + (effMabar ? "MABAR" : "")
+                            + (effMabar && effLogin ? " + " : "")
+                            + (effLogin ? "HAPUS LOGIN" : "")
+                            + (updatedExistingPatch
+                                    ? " (hasil patch lama terdeteksi; "
+                                            + "update otomatis ke aset "
+                                            + "patcher sekarang, status "
+                                            + "login/mabar dipertahankan)"
+                                    : wantMabar && inputLogin
+                                    ? " (login sudah dihapus di langkah "
+                                            + "sebelumnya, dipertahankan)"
+                                    : wantLogin && inputMabar
+                                    ? " (mabar sudah terpasang di langkah "
+                                            + "sebelumnya, dipertahankan)"
+                                    : wantMabar
+                                    ? " (login asli tetap ada; hapus login "
+                                            + "ada tombolnya sendiri)"
+                                    : "")
+                            + ".");
             listener.onLog("APK terdeteksi: " + validation.identity.summary()
                     + " • modul " + validation.moduleMatch.module.id()
                     + " (" + validation.moduleMatch.describe() + ") • "
@@ -593,11 +760,17 @@ public final class PatcherCore {
             throw new IOException("Keystore tertanam tidak berisi alias " + KEYSTORE_ALIAS + ".");
         }
 
-        List<String> overlay = assets.listOverlay();
+        // Minimal tidak menambahkan berkas apa pun ke APK hasil.
+        // Minimal+Mabar: overlay server tertanam. Penuh: overlay
+        // server lengkap.
+        List<String> overlay = minimalGm
+                ? assets.listMinimalGmOverlay()
+                : minimal ? new ArrayList<String>() : assets.listOverlay();
+        String overlayPrefix = minimalGm ? MINIMAL_GM_PREFIX : OVERLAY_PREFIX;
         Set<String> overlayEntryNames = new HashSet<String>();
         for (String rel : overlay) {
             checkEntryName(rel);
-            overlayEntryNames.add(OVERLAY_PREFIX + rel);
+            overlayEntryNames.add(overlayPrefix + rel);
         }
 
         Result result = new Result();
@@ -607,11 +780,20 @@ public final class PatcherCore {
         result.apkSha256 = validation.identity.apkSha256;
         result.matchServerPresent = validation.hasMatchServer;
         result.trainingDifficulty = difficulty;
-        if (listener != null && validation.hasMatchServer) {
+        result.minimal = minimal;
+        result.minimalGm = minimalGm;
+        result.updatedExistingPatch = updatedExistingPatch;
+        if (listener != null && validation.hasMatchServer && !minimal) {
             listener.onLog("libmatchserver.so: " + validation.matchServerPatchesToApply
                     + " patch byte akan diterapkan, "
                     + validation.matchServerPatchesAlreadyApplied
                     + " sudah terpasang (idempotent).");
+        }
+        if (listener != null && validation.hasMatchServer && minimalGm) {
+            listener.onLog("libmatchserver.so: "
+                    + MatchServerPatches.MABAR_PATCHES.length
+                    + " patch byte waiting/bot-skin/pesawat/spectate/perilaku-bot/kendaraan/fall akan diterapkan "
+                    + "(subset Minimal+Mabar).");
         }
 
         // Output baru dibuka setelah validasi lolos.
@@ -637,7 +819,9 @@ public final class PatcherCore {
                         continue;
                     }
                     if ("classes3.dex".equals(name) || overlayEntryNames.contains(name)
-                            || name.startsWith(OVERLAY_PREFIX)) {
+                            || name.startsWith(OVERLAY_PREFIX)
+                            || name.startsWith(MINIMAL_PREFIX)
+                            || name.startsWith(MINIMAL_GM_PREFIX)) {
                         // Overlay lama diganti utuh oleh overlay patcher
                         // (+ training-difficulty.txt dari pilihan UI).
                         drain(zis);
@@ -645,12 +829,14 @@ public final class PatcherCore {
                         continue; // diganti payload / overlay di bawah
                     }
                     int method = entry.getMethod();
-                    if (MatchServerPatches.ENTRY_NAME.equals(name)) {
+                    if ((!minimal || minimalGm) && MatchServerPatches.ENTRY_NAME.equals(name)) {
                         // Spool dulu: patch byte mengubah CRC, jadi header
                         // STORED harus ditulis dengan CRC hasil patch.
                         Spooled spooled = spool(zis, spoolDir);
                         try {
-                            int[] counts = applyMatchServerPatches(spooled.file);
+                            int[] counts = applyMatchServerPatches(spooled.file,
+                                    minimalGm ? MatchServerPatches.MABAR_PATCHES
+                                            : MatchServerPatches.PATCHES);
                             result.matchServerPatchesApplied = counts[0];
                             result.matchServerPatchesAlreadyApplied = counts[1];
                             // CRC berubah sesudah patch; hitung ulang.
@@ -704,7 +890,12 @@ public final class PatcherCore {
             if (listener != null) {
                 listener.onProgress(96, "Memasang classes3.dex patch…");
             }
-            InputStream dexIn = assets.openClasses3Dex();
+            InputStream dexIn = !minimal
+                    ? assets.openClasses3Dex()
+                    : effMabar && effLogin
+                    ? assets.openMinimalGmClasses3Dex()
+                    : effMabar ? assets.openMabarClasses3Dex()
+                    : assets.openMinimalClasses3Dex();
             Spooled dex;
             try {
                 dex = spool(dexIn, spoolDir);
@@ -722,13 +913,16 @@ public final class PatcherCore {
             }
             result.classes3Replaced = validation.hasClasses3;
 
-            // Overlay assets/ff22patch/*
+            // Overlay: penuh assets/ff22patch/*, minimal+mabar berkas
+            // assets/ff22patch-minimal-gm/*. Mode minimal kosong.
             for (String rel : overlay) {
-                String entryName = OVERLAY_PREFIX + rel;
+                String entryName = overlayPrefix + rel;
                 if (TRAINING_DIFFICULTY_ENTRY.equals(entryName)) {
                     continue; // ditulis dari pilihan UI di bawah, bukan overlay
                 }
-                InputStream in = assets.openOverlay(rel);
+                InputStream in = minimalGm
+                        ? assets.openMinimalGmOverlay(rel)
+                        : assets.openOverlay(rel);
                 Spooled spooled;
                 try {
                     spooled = spool(in, spoolDir);
@@ -748,6 +942,7 @@ public final class PatcherCore {
                 }
             }
 
+            if (!minimal) {
             // Pilihan kesulitan bot training: dibaca dex (PatchOverlay)
             // dari assets/ff22patch/training-difficulty.txt, lalu diteruskan
             // sebagai env ke match server (lihat README: desain env).
@@ -766,6 +961,9 @@ public final class PatcherCore {
             if (listener != null) {
                 listener.onLog("Kesulitan bot training ditulis: " + difficulty
                         + " (" + TRAINING_DIFFICULTY_ENTRY + ")");
+            }
+            }
+            if (listener != null) {
                 listener.onProgress(98, "Menandatangani APK (v2)…");
             }
             writer.finishWithV2Signature(privateKey, certificate);
@@ -781,7 +979,9 @@ public final class PatcherCore {
                     + ", " + result.overlayAdded + " overlay, libmatchserver "
                     + result.matchServerPatchesApplied + " patch byte ("
                     + result.matchServerPatchesAlreadyApplied + " sudah terpasang), "
-                    + "bot training=" + result.trainingDifficulty + ", output "
+                    + (result.minimalGm ? "mode minimal+mabar, "
+                            : result.minimal ? "mode minimal, " : "bot training="
+                            + result.trainingDifficulty + ", ") + "output "
                     + result.outputBytes + " byte.");
         }
         return result;
@@ -1100,7 +1300,8 @@ public final class PatcherCore {
                 }
                 if (Arrays.equals(captured[i], patch.patched)) {
                     already++;
-                } else if (Arrays.equals(captured[i], patch.original)) {
+                } else if (Arrays.equals(captured[i], patch.original)
+                        || isLegacyPhdr(patch, captured[i])) {
                     toApply++;
                 } else {
                     throw new IOException("Byte libmatchserver.so di offset 0x"
@@ -1188,12 +1389,25 @@ public final class PatcherCore {
      *
      * @return {jumlah diterapkan, jumlah sudah terpasang}
      */
+    /** PHDR lama (filesz 0x587000) diterima untuk dinaikkan ke 0x588000. */
+    private static boolean isLegacyPhdr(MatchServerPatches.BytePatch patch,
+                                        byte[] current) {
+        return patch.fileOffset == 0x108L && Arrays.equals(current,
+                MatchServerPatches.hex("00705800000000000070"));
+    }
+
     static int[] applyMatchServerPatches(File file) throws IOException {
+        return applyMatchServerPatches(file, MatchServerPatches.PATCHES);
+    }
+
+    static int[] applyMatchServerPatches(File file,
+                                         MatchServerPatches.BytePatch[] patches)
+            throws IOException {
         int applied = 0;
         int already = 0;
         RandomAccessFile raf = new RandomAccessFile(file, "rw");
         try {
-            for (MatchServerPatches.BytePatch patch : MatchServerPatches.PATCHES) {
+            for (MatchServerPatches.BytePatch patch : patches) {
                 if (raf.length() < patch.fileOffset + patch.original.length) {
                     throw new IOException("libmatchserver.so terlalu kecil ("
                             + raf.length() + " byte) untuk patch di offset 0x"
@@ -1205,7 +1419,8 @@ public final class PatcherCore {
                 raf.readFully(current);
                 if (Arrays.equals(current, patch.patched)) {
                     already++;
-                } else if (Arrays.equals(current, patch.original)) {
+                } else if (Arrays.equals(current, patch.original)
+                        || isLegacyPhdr(patch, current)) {
                     raf.seek(patch.fileOffset);
                     raf.write(patch.patched);
                     applied++;

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Status Server FF22LAN</title>
+<meta name="description" content="Status publik FF22LAN: beban server, pengguna online, jumlah chat, latensi, dan akun terdaftar beserta guild-nya.">
+<link rel="stylesheet" href="./dashboard.css">
+<script type="module" src="./dashboard.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <div>
+      <h1>Status Server FF22LAN</h1>
+      <p class="subtitle">Angka agregat publik dan akun terdaftar (nama, ID, guild) — tanpa isi chat.</p>
+    </div>
+    <button id="refresh" type="button">Muat ulang</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <p id="demo-banner" class="banner banner-demo" hidden>
+    Mode demo: angka di bawah adalah data contoh, bukan data server.
+  </p>
+  <p id="error-banner" class="banner banner-error" role="alert" hidden></p>
+
+  <section class="status-card" aria-labelledby="status-heading">
+    <span id="status-dot" class="dot dot-unknown" aria-hidden="true"></span>
+    <div>
+      <h2 id="status-heading">Memuat status…</h2>
+      <p id="status-detail" class="muted">Mengambil agregat terbaru.</p>
+    </div>
+    <p id="stale-badge" class="badge" hidden>Data basi</p>
+  </section>
+
+  <section class="grid" aria-label="Ringkasan agregat">
+    <article class="card">
+      <h3>Pengguna online</h3>
+      <p class="value" id="kpi-online">—</p>
+      <p class="muted">Heartbeat 60 detik terakhir</p>
+    </article>
+    <article class="card">
+      <h3>Chat 1 jam</h3>
+      <p class="value" id="kpi-chat-1h">—</p>
+      <p class="muted">Total pesan, semua kanal digabung</p>
+    </article>
+    <article class="card">
+      <h3>Chat 24 jam</h3>
+      <p class="value" id="kpi-chat-24h">—</p>
+      <p class="muted">Total pesan, semua kanal digabung</p>
+    </article>
+    <article class="card">
+      <h3>Beban server</h3>
+      <p class="value" id="kpi-load">—</p>
+      <div class="meter" role="meter" id="load-meter" aria-label="Beban server"
+           aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="meter-fill" id="load-fill"></div>
+      </div>
+      <p class="muted">Permintaan API 5 menit terakhir</p>
+    </article>
+    <article class="card">
+      <h3>Latensi</h3>
+      <p class="value" id="kpi-latency">—</p>
+      <p class="muted">Median / persentil-95, permintaan terbaru</p>
+    </article>
+    <article class="card">
+      <h3>Permintaan</h3>
+      <p class="value" id="kpi-requests">—</p>
+      <p class="muted">Rata-rata per menit, 5 menit terakhir</p>
+    </article>
+    <article class="card">
+      <h3>Galat 1 jam</h3>
+      <p class="value" id="kpi-errors">—</p>
+      <p class="muted">Persentase respons galat server</p>
+    </article>
+    <article class="card">
+      <h3>Uptime 30 hari</h3>
+      <p class="value" id="kpi-uptime">—</p>
+      <p class="muted">Ketersediaan layanan</p>
+    </article>
+  </section>
+
+  <section class="panel" aria-labelledby="accounts-heading">
+    <h2 id="accounts-heading">Akun Terdaftar</h2>
+    <p class="muted" id="accounts-summary">Memuat daftar akun…</p>
+    <div class="table-scroll accounts-scroll">
+      <table class="accounts-table">
+        <thead>
+          <tr>
+            <th scope="col">Nama</th>
+            <th scope="col">ID</th>
+            <th scope="col">Guild</th>
+            <th scope="col">Cloud</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody id="accounts-table"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="chart-online-heading">
+    <h2 id="chart-online-heading">Pengguna online — 6 jam terakhir</h2>
+    <div id="chart-online" class="chart"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="chart-chat-heading">
+    <h2 id="chart-chat-heading">Pesan chat per 5 menit — 6 jam terakhir</h2>
+    <div id="chart-chat" class="chart"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="chart-latency-heading">
+    <h2 id="chart-latency-heading">Latensi persentil-95 (ms) — 6 jam terakhir</h2>
+    <div id="chart-latency" class="chart"></div>
+  </section>
+
+  <details class="panel">
+    <summary>Data grafik dalam tabel (12 titik terakhir)</summary>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Waktu</th>
+            <th scope="col">Online</th>
+            <th scope="col">Chat</th>
+            <th scope="col">Beban</th>
+            <th scope="col">Latensi p95</th>
+          </tr>
+        </thead>
+        <tbody id="history-table"></tbody>
+      </table>
+    </div>
+  </details>
+
+  <footer class="muted">
+    <p>
+      Angka agregat real-time dan daftar akun terdaftar (maks 100
+      terbaru) tanpa isi chat. Halaman diperbarui otomatis tiap 5 detik.
+    </p>
+    <p id="updated-at"></p>
+  </footer>
+</main>
+</body>
+</html>

@@ -37,6 +37,22 @@
  *  2. GetBackpack's unlock-all BASE_ITEMS filter drops every item with
  *     (id % 100000) > 32000, which excludes ALL evo skins (sub-id
  *     92401..94517): unlock-all never granted them.
+ *  3. Full-max + duplicate data (Kas report): once (2) was fixed the
+ *     unlock-all backpack carried EVERY level of every chain (202 evo
+ *     ids = 30 chains, 172 of them below max), so each Evo Gun showed
+ *     up many times and not as one full-max gun; on top of that
+ *     items.json itself contains 1,309 duplicate rows (132 of them in
+ *     the unlock-all base list, all byte-identical), which _items.js
+ *     faithfully preserved into the backpack response, and persisted
+ *     backpacks could accumulate duplicate entries for the same id
+ *     (grant paths merge into the first entry only, so pre-existing
+ *     duplicates were never cleaned). Fix: unlock-all grants only the
+ *     max level of each chain, _items dedupes the base list, and
+ *     cleanAccountBackpack() below merges persisted duplicates (max
+ *     count wins, never summed, so tokens are not doubled) and drops
+ *     persisted below-max evo skins for unlock-all accounts, re-pointing
+ *     equip slots at the max level. Idempotent: a second clean/grant/
+ *     redeem changes nothing.
  */
 
 const itemsCatalog = require('./_items');
@@ -106,6 +122,33 @@ function isEvoSkin(skinId) {
   return !!evoInfo(skinId);
 }
 
+/** Max-level skin id of the chain this skin belongs to, or 0 if not evo. */
+function chainMaxId(skinId) {
+  let info = evoInfo(skinId);
+  if (!info) return 0;
+  while (info.nextId && chains().byId.has(info.nextId)) info = chains().byId.get(info.nextId);
+  return info.id;
+}
+
+function isMaxLevelSkin(skinId) {
+  const info = evoInfo(skinId);
+  return !!info && !info.nextId;
+}
+
+/**
+ * One entry per evo chain at its max level:
+ * [{ id, variant, set, level }] sorted by set, variant, level.
+ * This is the full-max grant list for unlock-all accounts.
+ */
+function maxLevelSkins() {
+  return [...chains().byId.values()]
+    .filter((info) => !info.nextId)
+    .map((info) => ({
+      id: info.id, variant: info.variant, set: info.set, level: info.level
+    }))
+    .sort((a, b) => a.set - b.set || a.variant - b.variant || a.level - b.level || a.id - b.id);
+}
+
 function allSets() {
   return chains().sets.slice();
 }
@@ -122,8 +165,147 @@ function backpackItems(account) {
 }
 
 function itemCount(account, itemId) {
-  const entry = backpackItems(account).find((it) => Number(it && it.id) === Number(itemId));
-  return entry ? Math.max(0, Math.trunc(Number(entry.cnt || 0))) : 0;
+  // Max across duplicate entries, never the sum: a duplicated grant must
+  // not double the visible count before cleanAccountBackpack() merges it.
+  let best = 0;
+  for (const it of backpackItems(account)) {
+    if (Number(it && it.id) !== Number(itemId)) continue;
+    best = Math.max(best, Math.trunc(Number(it.cnt || 0)) || 0);
+  }
+  return Math.max(0, best);
+}
+
+function entryCnt(entry) {
+  return Math.max(0, Math.trunc(Number(entry && entry.cnt || 0)) || 0);
+}
+
+/**
+ * Merge duplicate persisted backpack entries (same item id) into one.
+ * The surviving count/history is the MAX of the duplicates, never the
+ * sum, so cleaning a duplicated grant does not double tokens/items;
+ * a permanent copy (expire_time 0) wins over a timed one, otherwise
+ * the latest expiry wins. Entries without a usable id are dropped.
+ * In-place and idempotent.
+ *
+ * @returns {{changed:boolean, removed:number, removedIds:number[]}}
+ */
+function dedupeBackpack(account) {
+  const items = backpackItems(account);
+  const byId = new Map();
+  const out = [];
+  const removedIds = [];
+  for (const entry of items) {
+    const id = Number(entry && entry.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      removedIds.push(0);
+      continue;
+    }
+    entry.id = id;
+    const prev = byId.get(id);
+    if (!prev) {
+      byId.set(id, entry);
+      out.push(entry);
+      continue;
+    }
+    removedIds.push(id);
+    prev.cnt = Math.max(entryCnt(prev), entryCnt(entry));
+    prev.history_owned_cnt = Math.max(
+      prev.cnt,
+      Math.trunc(Number(prev.history_owned_cnt || 0)) || 0,
+      Math.trunc(Number(entry.history_owned_cnt || 0)) || 0
+    );
+    const prevExpire = Number(prev.expire_time || 0);
+    const entryExpire = Number(entry.expire_time || 0);
+    if (entryExpire === 0) {
+      prev.expire_time = 0;
+      prev.left_expire_time = 0;
+    } else if (prevExpire !== 0 && entryExpire > prevExpire) {
+      prev.expire_time = entryExpire;
+      prev.left_expire_time = Math.max(
+        Number(prev.left_expire_time || 0), Number(entry.left_expire_time || 0));
+    }
+    if (Number(entry.left_use_times) === -1) prev.left_use_times = -1;
+    else if (Number(prev.left_use_times) !== -1) {
+      prev.left_use_times = Math.max(
+        Number(prev.left_use_times || 0), Number(entry.left_use_times || 0));
+    }
+    if (Number(entry.item_status || 0) > Number(prev.item_status || 0)) {
+      prev.item_status = entry.item_status;
+    }
+  }
+  if (!removedIds.length) return { changed: false, removed: 0, removedIds: [] };
+  items.length = 0;
+  items.push(...out);
+  return { changed: true, removed: removedIds.length, removedIds };
+}
+
+/**
+ * Full backpack cleanup for the read/grant paths: dedupe persisted
+ * entries, and for unlock-all accounts also drop persisted below-max
+ * evo skins (the max level is granted virtually by GetBackpack, so the
+ * gun stays owned at full max) and re-point equip slots that still
+ * reference a below-max level at the chain max. Non-unlock-all
+ * accounts keep their legitimately owned below-max skins.
+ * Idempotent: running it again changes nothing.
+ *
+ * @returns {{changed:boolean, removedDuplicates:number,
+ *            removedEvoNonMax:number, repointed:number,
+ *            removedIds:number[]}}
+ */
+function cleanAccountBackpack(account) {
+  const deduped = dedupeBackpack(account);
+  let removedEvoNonMax = 0;
+  let repointed = 0;
+  const removedIds = [...deduped.removedIds];
+  if (isUnlockAll(account)) {
+    const items = backpackItems(account);
+    const materialiseMax = new Set();
+    const kept = items.filter((it) => {
+      const id = Number(it && it.id);
+      if (isEvoSkin(id) && !isMaxLevelSkin(id)) {
+        removedEvoNonMax++;
+        removedIds.push(id);
+        // Gun yang memang dimiliki tetap dimiliki di level maks secara
+        // persisten, bukan hanya grant virtual unlock-all.
+        materialiseMax.add(chainMaxId(id));
+        return false;
+      }
+      return true;
+    });
+    if (removedEvoNonMax) {
+      items.length = 0;
+      items.push(...kept);
+    }
+    const sel = account.selected_items;
+    if (sel && typeof sel === 'object') {
+      for (const key of ['shows', 'slots', 'loadouts']) {
+        if (!Array.isArray(sel[key])) continue;
+        sel[key] = sel[key].map((v) => {
+          const maxId = chainMaxId(v);
+          if (maxId && maxId !== Number(v)) {
+            repointed++;
+            materialiseMax.add(maxId);
+            return maxId;
+          }
+          return v;
+        });
+      }
+      const pveMax = chainMaxId(sel.pve_primary_weapon_skin);
+      if (pveMax && pveMax !== Number(sel.pve_primary_weapon_skin)) {
+        sel.pve_primary_weapon_skin = pveMax;
+        repointed++;
+        materialiseMax.add(pveMax);
+      }
+    }
+    for (const maxId of materialiseMax) ensureOwned(account, maxId);
+  }
+  return {
+    changed: deduped.changed || removedEvoNonMax > 0 || repointed > 0,
+    removedDuplicates: deduped.removed,
+    removedEvoNonMax,
+    repointed,
+    removedIds: [...new Set(removedIds.filter(Boolean))]
+  };
 }
 
 function ownsSkin(account, skinId) {
@@ -154,6 +336,7 @@ function decrementItem(account, itemId, cnt) {
 }
 
 function ensureOwned(account, itemId) {
+  dedupeBackpack(account); // grant path never leaves duplicates behind
   const items = backpackItems(account);
   const entry = items.find((it) => Number(it && it.id) === Number(itemId));
   if (entry) {
@@ -168,10 +351,12 @@ function ensureOwned(account, itemId) {
 function upgradeDesc(account, skinId) {
   const info = evoInfo(skinId);
   if (!info) return null;
-  const cost = info.nextId && !isUnlockAll(account) ? UPGRADE_STONE_COST : 0;
+  const unlockAll = isUnlockAll(account);
+  const cost = info.nextId && !unlockAll ? UPGRADE_STONE_COST : 0;
   return {
     weapon_skin_id: info.id,
-    next_id: info.nextId,
+    // Unlock-all full max: upgrade mendarat langsung di level maks.
+    next_id: unlockAll && info.nextId ? chainMaxId(info.id) : info.nextId,
     level: info.level,
     items: cost > 0
       ? [{ item_type: 1, item_id: EVOLUTION_STONE_ID, item_num: cost }] // 1 = ITEMS
@@ -185,9 +370,10 @@ function upgradeDesc(account, skinId) {
  * Upgrade one evo skin in-place on the account document.
  * Idempotent under retry: a normal upgrade consumes the current skin, so
  * a repeated request finds current gone + next owned and returns the
- * same next id without consuming another stone. Unlock-all accounts own
- * every level virtually; their upgrade only materialises the next skin
- * (and re-points the equip slots) and a retry is a no-op.
+ * same next id without consuming another stone. Unlock-all accounts are
+ * full max: any upgrade request lands on the chain max level
+ * (materialised once, below-max copies cleaned, equip re-pointed) and
+ * a retry is a no-op.
  *
  * @returns {{ok:boolean, changed:boolean, nextId:number, reason:string,
  *            touchedItemIds:number[]}}
@@ -195,13 +381,47 @@ function upgradeDesc(account, skinId) {
 function upgradeSkin(account, skinId) {
   const info = evoInfo(skinId);
   if (!info) return { ok: false, changed: false, nextId: 0, reason: 'not-evo', touchedItemIds: [] };
-  if (!info.nextId) return { ok: false, changed: false, nextId: 0, reason: 'max-level', touchedItemIds: [] };
 
   const unlockAll = isUnlockAll(account);
+  if (unlockAll) {
+    // Full max: any upgrade request from an unlock-all account lands
+    // directly on the chain max (materialised once), below-max
+    // persisted copies are cleaned and equip slots re-pointed.
+    // A retry finds the max already owned and changes nothing.
+    const maxId = chainMaxId(info.id);
+    const cleaned = cleanAccountBackpack(account);
+    const touched = [...cleaned.removedIds];
+    let changed = cleaned.changed;
+    if (ensureOwned(account, maxId)) {
+      touched.push(maxId);
+      changed = true;
+    }
+    const sel = account.selected_items;
+    if (sel && typeof sel === 'object') {
+      for (const key of ['shows', 'slots', 'loadouts']) {
+        if (!Array.isArray(sel[key])) continue;
+        const next = sel[key].map((v) => (Number(v) === info.id ? maxId : v));
+        if (next.some((v, i) => v !== sel[key][i])) {
+          sel[key] = next;
+          changed = true;
+        }
+      }
+    }
+    return {
+      ok: true,
+      changed,
+      nextId: maxId,
+      reason: changed ? 'full-max' : 'already-max',
+      touchedItemIds: [...new Set(touched)]
+    };
+  }
+
+  if (!info.nextId) return { ok: false, changed: false, nextId: 0, reason: 'max-level', touchedItemIds: [] };
+  dedupeBackpack(account);
   const ownedCur = itemCount(account, info.id) > 0;
   const ownedNext = itemCount(account, info.nextId) > 0;
 
-  if (!ownedCur && !unlockAll) {
+  if (!ownedCur) {
     if (ownedNext) {
       // Retry of an already-applied upgrade.
       return { ok: true, changed: false, nextId: info.nextId, reason: 'already-upgraded', touchedItemIds: [] };
@@ -209,7 +429,7 @@ function upgradeSkin(account, skinId) {
     return { ok: false, changed: false, nextId: 0, reason: 'not-owned', touchedItemIds: [] };
   }
 
-  const cost = unlockAll ? 0 : UPGRADE_STONE_COST;
+  const cost = UPGRADE_STONE_COST;
   if (cost > 0 && itemCount(account, EVOLUTION_STONE_ID) < cost) {
     return { ok: false, changed: false, nextId: 0, reason: 'insufficient-stone', touchedItemIds: [] };
   }
@@ -260,7 +480,12 @@ module.exports = {
   chains,
   evoInfo,
   isEvoSkin,
+  chainMaxId,
+  isMaxLevelSkin,
+  maxLevelSkins,
   allSets,
+  dedupeBackpack,
+  cleanAccountBackpack,
   isUnlockAll,
   itemCount,
   ownsSkin,

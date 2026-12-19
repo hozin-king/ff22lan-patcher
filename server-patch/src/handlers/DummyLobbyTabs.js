@@ -1043,7 +1043,7 @@ module.exports = {
     { endpoint: 'GetCustomEventOpenInfo', reqType: null, resType: 'CSGetCustomEventOpenInfoRes', handler: handleGetCustomEventOpenInfo },
     { endpoint: 'GetBigEventTokenTipsDesc', reqType: 'CSGetBigEventTokenTipsDescReq', resType: 'CSGetBigEventTokenTipsDescRes', handler: handleGetBigEventTokenTipsDesc },
     { endpoint: 'GetFestivalAttendanceInfo', reqType: 'Empty', resType: 'CSGetFestivalAttendanceInfoRes', handler: handleGetFestivalAttendanceInfo },
-    { endpoint: 'FestivalAttendanceSignin', reqType: null, resType: 'CSFestivalAttendanceSigninRes', handler: handleFestivalAttendanceSignin },
+    { endpoint: 'FestivalAttendanceSignin', reqType: 'Empty', resType: 'CSFestivalAttendanceSigninRes', handler: handleFestivalAttendanceSignin },
     { endpoint: 'GetBingoRewardsInfo', reqType: 'Empty', resType: 'CSGetBingoRewardsInfoRes', handler: handleGetBingoRewardsInfo },
     { endpoint: 'GetBingoRewards', reqType: 'CSGetBingoRewardsReq', resType: 'CSGetBingoRewardsRes', handler: handleGetBingoRewards },
     { endpoint: 'FlipBingo', reqType: 'CSFlipBingoReq', resType: 'CSFlipBingoRes', handler: handleFlipBingo },

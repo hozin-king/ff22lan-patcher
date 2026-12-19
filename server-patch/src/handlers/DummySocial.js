@@ -32,6 +32,7 @@ const { requireAccount, accountToPresence, buildAccountInfoBasic, DEFAULT_REGION
 const { getRepo } = require('../db/repo');
 const dummy = require('./_dummy');
 const activity = require('./_dummy_activity');
+const { logEvent } = require('../utils/eventLog');
 
 function handleFuzzySearchClanByName(reqObj, ctx) {
   const account = requireAccount(ctx);
@@ -182,16 +183,22 @@ async function handleSendMatchLikeInfo(reqObj, ctx) {
   if (!account) return {};
   const receivers = (Array.isArray(reqObj && reqObj.like_receiver_list)
     ? reqObj.like_receiver_list : []).slice(0, 10);
-  if (!dummy.enabled()) return {}; // original generic-stub behaviour
+  // v2.37: like pemain asli selalu dicatat (spectate/hasil match),
+  // tidak lagi digerbang dummy. Penerima dummy hanya saat dummy aktif.
   const matchKey = Number(reqObj && reqObj.match_id) || `bucket${activity.bucket()}`;
   let changed = false;
   let granted = 0;
   for (const r of receivers) {
     const receiverId = Number(r && r.account_id);
     if (!receiverId || receiverId === Number(account.uid)) continue;
+    if (dummy.isDummyPlayerId(receiverId) && !dummy.enabled()) continue;
     if (!activity.recordSentLike(account, `${matchKey}:${receiverId}`)) continue;
     changed = true;
     granted += 1;
+    logEvent('battle', 'like', {
+      from: Number(account.uid), to: receiverId, match_id: matchKey,
+      via: 'SendMatchLikeInfo'
+    });
     if (!dummy.isDummyPlayerId(receiverId)) {
       try {
         const target = await getRepo().getById(receiverId);

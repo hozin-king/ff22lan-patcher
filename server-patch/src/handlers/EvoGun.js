@@ -52,12 +52,18 @@ function handleGetWeaponSkinUpgrade(reqObj, ctx) {
     ? reqObj.weapon_skin.map(Number).filter(Boolean)
     : [];
   if (!requested.length) {
-    // No ids asked: describe every evo skin the account actually owns
-    // (persisted), so the upgrader can render without a prior list.
-    const items = (account.backpack && Array.isArray(account.backpack.items))
-      ? account.backpack.items
-      : [];
-    requested = items.map((it) => Number(it && it.id)).filter((id) => evo.isEvoSkin(id));
+    if (evo.isUnlockAll(account)) {
+      // Full max: describe the max level of every chain (the grant
+      // GetBackpack gives unlock-all accounts), no below-max levels.
+      requested = evo.maxLevelSkins().map((s) => s.id);
+    } else {
+      // No ids asked: describe every evo skin the account actually owns
+      // (persisted), so the upgrader can render without a prior list.
+      const items = (account.backpack && Array.isArray(account.backpack.items))
+        ? account.backpack.items
+        : [];
+      requested = items.map((it) => Number(it && it.id)).filter((id) => evo.isEvoSkin(id));
+    }
   }
   const descs = [];
   const seen = new Set();
@@ -79,8 +85,15 @@ async function handleUpgradeWeaponSkin(reqObj, ctx) {
     const repo = getRepo();
     const account = (await repo.getById(authenticated.uid)) || authenticated;
 
+    // Bersihkan duplikat tersimpan sekalian pada jalur grant ini;
+    // upgradeSkin sendiri juga membersihkan, hasil bersihnya harus
+    // ikut tersimpan walau upgrade-nya no-op.
+    const cleaned = evo.cleanAccountBackpack(account);
     const outcome = evo.upgradeSkin(account, skinId);
-    if (outcome.changed) {
+    if (outcome.changed || cleaned.changed) {
+      for (const id of cleaned.removedIds) {
+        if (!outcome.touchedItemIds.includes(id)) outcome.touchedItemIds.push(id);
+      }
       await repo.save(account);
       Object.assign(authenticated, account);
       if (outcome.touchedItemIds.length) {

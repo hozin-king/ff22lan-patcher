@@ -20,6 +20,7 @@
 const { EProtocol, EMatchmaking } = require('../protocol');
 const matchmaker = require('../matchmaker');
 const groups = require('../groups');
+const roommaps = require('../_roommaps');
 const { petLogFields } = require('../../handlers/_skillLoadout');
 
 async function lobbyGroup(ctx) {
@@ -51,6 +52,7 @@ async function handler(reqObj, ctx) {
   // Normalise before enqueue AND reply: Training with empty/stale
   // map_ids must search (and be answered) as map 7 / match_mode 5,
   // not default map 1 (see matchmaker.normalizeMode).
+  roommaps.rememberDownloaded(ctx.account, availableMaps);
   const mode = matchmaker.normalizeMode({
     map_ids: matchmaker.sanitizeMapIds(reqObj.map_ids),
     available_maps: availableMaps,
@@ -74,14 +76,27 @@ async function handler(reqObj, ctx) {
     `available=[${mode.available_maps.join(',')}] match_mode=${mode.match_mode} ` +
     petLogFields(ctx.account) + ' -> START_NTF'
   );
+  const rankedLan = matchmaker.isBRRankedLan(mode);
+  if (rankedLan) {
+    // BR Ranked: host lokal/LAN server bawaan, online maupun
+    // offline; probe internet latar, antrean tidak menunggunya.
+    try {
+      const sc = require('../../utils/socialCloud');
+      ctx.logger.info(sc.rankedNetLog(ctx.account.uid));
+      sc.probeInternetSoon(ctx.account);
+    } catch (_) { /* log/probe tidak memblokir antrean */ }
+  }
+  const choice = Number(mode.game_mode) === 1
+    ? matchmaker.resolveBermudaChoice(mode) : null;
   return {
-    map_ids: mode.map_ids,
+    map_ids: rankedLan && choice ? [choice.final] : mode.map_ids,
     game_mode: mode.game_mode,
-    difficulty: mode.difficulty,
+    difficulty: rankedLan ? 0 : mode.difficulty,
     match_mode: mode.match_mode,
     // Training forms on the next tick; don't tell the client to expect
     // a 15s search it would cancel out of.
-    avg_wait_time_sec: matchmaker.isTrainingMode(mode) ? 0 : 15
+    avg_wait_time_sec: matchmaker.isTrainingMode(mode) ? 0
+      : (matchmaker.isBRRankedLan(mode) ? matchmaker.BR_RANKED_AVG_WAIT_SEC : 15)
   };
 }
 

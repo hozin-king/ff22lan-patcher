@@ -129,7 +129,7 @@ function roundTrip(typeName, obj) {
   // Decline-all clears the pending dummy request.
   const acc2 = makeAccount({ uid: 10000002, account_id: 10000002 });
   const ctx2 = makeCtx(acc2);
-  await require('../src/handlers/GetFriendRequestList').handler({}, ctx2);
+  await require('../src/handlers/GetFriend').handler({}, ctx2);
   assert.ok(activity.pendingFriendRequestId(acc2), 'pending dummy request exists');
   await byEndpoint.DeclineAllFriendRequests.handler({}, ctx2);
   assert.strictEqual(activity.pendingFriendRequestId(acc2), 0, 'decline-all cleared it');

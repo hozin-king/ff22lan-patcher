@@ -18,6 +18,22 @@ const fullLog = require('../fullLog');
 const { lookup } = require('../protocol/protos');
 
 const routes = new Map();            // "protocol:subcmd" -> { fn, reqType, resType }
+
+// Log ringkas: isi chat/laporan tidak pernah ditulis ke full log,
+// hanya panjangnya. Berlaku untuk req maupun res semua protokol.
+function summarizeForLog(obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+  const out = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if ((key === 'content' || key === 'message' || key === 'extra_info')
+        && typeof value === 'string') {
+      out[key] = `<${value.length} chars>`;
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
 const rkey = (p, s) => `${p}:${s}`;
 
 function register(protocol, subcmd, fn, meta = {}) {
@@ -87,7 +103,7 @@ async function dispatch(ctx) {
     // object still replies (e.g. STOP_NTF has empty content).
     if (resObj === null || resObj === undefined) {
       fullLog.info('tcp', 'tcp.dispatch.no-reply', {
-        ...base, reqType: r.reqType, resType: r.resType, elapsedMs, req: reqObj
+        ...base, reqType: r.reqType, resType: r.resType, elapsedMs, req: summarizeForLog(reqObj)
       });
       return { noReply: true };
     }
@@ -96,7 +112,7 @@ async function dispatch(ctx) {
     const resCmd = r.resCmd != null ? r.resCmd : ctx.subcmd;
     fullLog.info('tcp', 'tcp.dispatch.response', {
       ...base, reqType: r.reqType, resType: r.resType, resCmd,
-      ret: ctx.ret || 0, elapsedMs, req: reqObj, res: resObj
+      ret: ctx.ret || 0, elapsedMs, req: summarizeForLog(reqObj), res: summarizeForLog(resObj)
     });
     return {
       resType: r.resType,

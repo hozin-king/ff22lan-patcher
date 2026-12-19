@@ -22,6 +22,7 @@ const { getRepo } = require('../../db/repo');
 const roomops = require('../_roomops');
 const dummy = require('../../handlers/_dummy');
 const { petLogFields } = require('../../handlers/_skillLoadout');
+const { logEvent } = require('../../utils/eventLog');
 
 const ROOM_MATCH_MODE = roomops.ROOM_MATCH_MODE; // 3 = CUSTOM ROOM (IsCustomRoom); NOT 6 (ranked CS)
 
@@ -157,6 +158,7 @@ async function handler(reqObj, ctx) {
       handedOff += 1;
     }
     ctx.logger.info(`[room] START match=${matchId} room=${room.id} type=${room.room_type} mode=${room.game_mode} map=${room.map_id} -> ${serverAddr} handoff=${handedOff} dummySkipped=${dummySkipped}`);
+    try { logEvent('battle', 'start', { match_id: matchId, room_id: room.id, room_type: room.room_type, game_mode: room.game_mode, map_id: room.map_id, handoff: handedOff, dummy_skipped: dummySkipped, enable_death_spectate: true }); } catch (_) {}
     return null; // START(11) reply is a client no-op; the suss(16) pushes drive the launch
   });
 }

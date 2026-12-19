@@ -8,6 +8,7 @@ const {
   DIAMOND3LV47_CODE,
   listRedeemPlayers
 } = require('../events');
+const { logEvent, summary, battleText, conciseText, isImportant } = require('../utils/eventLog');
 
 const router = express.Router();
 router.use(express.json());
@@ -211,7 +212,7 @@ router.post('/unlock-all', async (req, res) => {
   const body = req.body || {};
   const playerKey = body.player || body.uid || body.account_id || body.nickname || '';
   const code = body.code || '';
-  const result = await redeemUnlockAllCode(playerKey, code);
+  const result = await redeemAnyCode(playerKey, code, 'unlock_all');
   res.status(result.ok ? 200 : 400).json(result);
 });
 
@@ -222,6 +223,94 @@ router.post('/diamond3lv47', async (req, res) => {
   const code = body.code || '';
   const result = await redeemDiamond3Lv47Code(playerKey, code);
   res.status(result.ok ? 200 : 400).json(result);
+});
+
+
+
+
+
+function isLocalReq(req) {
+  const ip = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+  return ip === '127.0.0.1' || ip === '::1' || /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(ip);
+}
+
+// SATU TEMPAT log (audit): viewer ini + unduhan ringkas
+// /events/log.txt. Bawaan hanya kejadian penting (error/mic/player/
+// battle/match/login), maks 100 baris, tanpa daftar death/result yang
+// menduplikasi tabel. Filter: penting|semua|battle|mic-player|error.
+// Hanya jaringan lokal; tidak ada unggahan otomatis ke internet.
+router.get('/event-log', (req, res) => {
+  if (!isLocalReq(req)) return res.status(403).send('Log hanya untuk jaringan lokal.');
+  const s = summary(500);
+  const b = s.battle || { total: 0, deaths: [], damage: [], spectate: [], likes: [], results: [], last: [] };
+  const filter = ['semua', 'battle', 'mic-player', 'error'].includes(String(req.query.filter || ''))
+    ? String(req.query.filter) : 'penting';
+  const all = s.last.concat([]); // 100 terakhir; penting dari lastImportant
+  let shown;
+  if (filter === 'semua') shown = all;
+  else if (filter === 'battle') shown = b.last;
+  else if (filter === 'mic-player') shown = (s.lastImportant || []).filter((r) => r.category === 'mic' || r.category === 'player');
+  else if (filter === 'error') shown = (s.lastImportant || []).filter((r) => /error|fail|gagal|crash|exception|timeout/i.test(r.event));
+  else shown = s.lastImportant || all.filter(isImportant);
+  const rows = shown.slice(-100).reverse().map((r) =>
+    `<tr><td>${escapeHtml(r.t)}</td><td>${escapeHtml(r.category)}</td><td>${escapeHtml(r.event)}</td><td>${escapeHtml(JSON.stringify(r.detail || {}))}</td></tr>`).join('');
+  const counts = Object.entries(s.counts).map(([k, v]) => `${escapeHtml(k)}=${v}`).join(' ');
+  const tab = (f, label) => `<a href="/events/event-log?filter=${f}" style="color:#ffd54f${filter === f ? ';font-weight:bold;text-decoration:underline' : ''}">${label}</a>`;
+  res.type('html').send(`<!DOCTYPE html><html lang="id"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" /><title>Log FF22LAN</title></head>
+<body style="font-family:sans-serif;background:#111;color:#eee;padding:16px">
+<h2>Log Kejadian FF22LAN (lokal)</h2>
+<p><a href="/events/log.txt" style="display:inline-block;background:#ffd54f;color:#111;padding:12px 18px;border-radius:8px;font-weight:bold;text-decoration:none">Unduh log ringkas (.txt, kirim ke Stella)</a>
+<button id="copyBtn" type="button" style="padding:12px 18px">Salin log ringkas</button></p>
+<p>Total terbaca ${s.total} | penting ${s.importantTotal} | battle: death/kill ${b.deaths.length}, damage(total) ${b.damage.length}, spectate ${b.spectate.length}, like ${(b.likes || []).length}, result ${b.results.length} | rutin diredam ${s.suppressed || 0}.<br/>
+Tanpa isi suara mic, kunci/token disensor. Damage = total settlement, bukan per-hit.</p>
+<p>${tab('penting', 'Penting')} | ${tab('semua', 'Semua (100 terakhir)')} | ${tab('battle', 'Pertempuran')} | ${tab('mic-player', 'Mic/Player')} | ${tab('error', 'Error')} |
+<a href="/events/battle-log.txt" style="color:#ffd54f">log pertempuran saja</a> |
+<a href="/events/event-log.json" style="color:#ffd54f">JSON</a></p>
+<p style="color:#bbb">${counts || 'belum ada kejadian'}</p>
+<table border="1" cellspacing="0" cellpadding="4"><tr><th>Waktu</th><th>Kategori</th><th>Kejadian</th><th>Rincian</th></tr>${rows || '<tr><td colspan="4">belum ada kejadian pada filter ini</td></tr>'}</table>
+<script>
+document.getElementById('copyBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('copyBtn');
+  try {
+    const text = await (await fetch('/events/log.txt')).text();
+    await navigator.clipboard.writeText(text);
+    btn.textContent = 'Tersalin, tempel ke Stella';
+  } catch (e) { btn.textContent = 'Salin gagal, pakai unduh .txt'; }
+});
+</script>
+</body></html>`);
+});
+
+// Unduhan ringkas satu berkas: error/mic/player/battle/match/login.
+router.get('/log.txt', (req, res) => {
+  if (!isLocalReq(req)) return res.status(403).send('Log hanya untuk jaringan lokal.');
+  res.type('text/plain; charset=utf-8');
+  res.set('Content-Disposition', 'attachment; filename="ff22-log.txt"');
+  res.send(conciseText());
+});
+
+router.get('/event-log.json', (req, res) => {
+  if (!isLocalReq(req)) return res.status(403).json({ ok: false });
+  res.json(summary(500));
+});
+
+router.get('/battle-log.txt', (req, res) => {
+  if (!isLocalReq(req)) return res.status(403).send('Log hanya untuk jaringan lokal.');
+  res.type('text/plain; charset=utf-8');
+  res.set('Content-Disposition', 'attachment; filename="ff22-battle-log.txt"');
+  res.send(battleText());
+});
+
+// Kejadian yang tidak lewat server Node (mic on/off/join/leave/error,
+// battle kill/death/damage/spectate/result) bisa dicatat lokal lewat
+// sini. Hanya kategori/kejadian allowlist, tanpa isi suara, detail
+// disensor eventLog.
+router.post('/event-log', (req, res) => {
+  if (!isLocalReq(req)) return res.status(403).json({ ok: false });
+  const body = req.body || {};
+  const ok = logEvent(String(body.category || ''), String(body.event || ''), body.detail || {});
+  res.status(ok ? 200 : 400).json({ ok });
 });
 
 module.exports = router;

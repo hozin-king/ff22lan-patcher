@@ -14,6 +14,7 @@
 // Squad: game_mode 15 (the client's squad-first CS mode) on map_id 1 (Bermuda) — the ONLY map
 // our match implementation runs CS on. mapConfigId = map_id*1000 + game_mode = 1015.
 const { EProtocol, ECustomRoom } = require('../protocol');
+const roommaps = require('../_roommaps');
 
 const CS_MAP = 1;          // Bermuda — the CS map our match server runs; mapConfigId 1015
 const CS_MODE = 15;        // game_mode 15: client special-cases this as squad-first (Clash Squad)
@@ -124,12 +125,23 @@ async function handler(reqObj, ctx) {
   const rules = [csRule(ROOM_TYPE_CASUAL), csRule(ROOM_TYPE_LEAGUE)];
   if (loneWolfEnabled()) rules.push(lwRule(ROOM_TYPE_CASUAL), lwRule(ROOM_TYPE_LEAGUE));
   if (extraModesEnabled()) {
+    // Pilihan map BR room = pack yang SUDAH terunduh host ini
+    // (available_maps laporan klien yang diingat di akun; lihat
+    // _roommaps). Bermuda selalu ada; map lain (3/4/5/14/21) hanya
+    // tampil bila terunduh — belum unduh tidak ditawarkan/dipaksa.
+    // Belum pernah melapor -> Bermuda saja, tidak mengarang unduhan.
+    const brChoices = roommaps.roomBrMapChoices(ctx && ctx.account);
     for (const t of [ROOM_TYPE_CASUAL, ROOM_TYPE_LEAGUE]) {
+      for (const mapId of brChoices) {
+        rules.push(extraRule(t, mapId, BR_MODE, [8, 12, 24, 48]));
+      }
       rules.push(
-        extraRule(t, CS_MAP, BR_MODE, [8, 12, 24, 48]),
         extraRule(t, CS_MAP, TDM_MODE, [8, 6, 4, 2]),
         extraRule(t, TRAINING_MAP, TRAINING_MODE, [8, 4, 2])
       );
+    }
+    if (ctx && ctx.logger) {
+      ctx.logger.info('[tcp] RoomCreateRule BR choices=[' + brChoices.join(',') + ']');
     }
   }
   const res = {

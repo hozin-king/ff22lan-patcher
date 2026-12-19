@@ -22,6 +22,29 @@ if [ -f "$ROOT/classes3-patched.dex" ]; then
     cp "$ROOT/classes3-patched.dex" "$APP_SRC/assets/patch/classes3.dex"
     echo "classes3.dex <- classes3-patched.dex"
 fi
+if [ -f "$ROOT/classes3-minimal.dex" ]; then
+    cp "$ROOT/classes3-minimal.dex" "$APP_SRC/assets/patch/classes3-minimal.dex"
+    echo "classes3-minimal.dex <- classes3-minimal.dex (dari classes3 asli bersih)"
+fi
+if [ -f "$ROOT/classes3-mabar.dex" ]; then
+    cp "$ROOT/classes3-mabar.dex" "$APP_SRC/assets/patch/classes3-mabar.dex"
+    echo "classes3-mabar.dex <- classes3-mabar.dex (login asli utuh + GmOverlay)"
+fi
+if [ -f "$ROOT/classes3-minimal-gm.dex" ]; then
+    cp "$ROOT/classes3-minimal-gm.dex" "$APP_SRC/assets/patch/classes3-minimal-gm.dex"
+    echo "classes3-minimal-gm.dex <- classes3-minimal-gm.dex (gabungan dua langkah: login awal + GmOverlay)"
+fi
+# Patch minimal tidak membawa berkas server apa pun. Minimal+Mabar:
+# overlay mabar/social/moderasi/log + antrean BR Ranked LAN,
+# tertanam di patcher: tanpa unduh server, version.js tetap asli.
+rm -rf "$APP_SRC/assets/patch/ff22patch-minimal" \
+       "$APP_SRC/assets/patch/ff22patch-minimal-gm"
+if [ -d "$ROOT/server-minimal-gm/src" ]; then
+    mkdir -p "$APP_SRC/assets/patch/ff22patch-minimal-gm"
+    cp -r "$ROOT/server-minimal-gm/src/." \
+        "$APP_SRC/assets/patch/ff22patch-minimal-gm/"
+    echo "overlay minimal+mabar: $(find "$APP_SRC/assets/patch/ff22patch-minimal-gm" -type f | wc -l) berkas mabar/social/moderasi/log + antrean BR Ranked"
+fi
 if [ -d "$ROOT/server-patch/src" ]; then
     # Server lengkap TIDAK tertanam lagi: patcher mengunduhnya sekali
     # dari aset rilis GitHub (tag server-v3, lihat ServerPackage.java),
@@ -74,8 +97,8 @@ echo "== aapt2 link (manifest + resources + assets) =="
     "$BUILD/res.zip" \
     --min-sdk-version 26 \
     --target-sdk-version 34 \
-    --version-code 22 \
-    --version-name 2.21.0
+    --version-code "$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$APP_SRC/AndroidManifest.xml" | head -1)" \
+    --version-name "$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$APP_SRC/AndroidManifest.xml" | head -1)"
 
 echo "== masukkan classes.dex =="
 python3 - "$BUILD/patcher-unsigned.apk" "$BUILD/dex/classes.dex" <<'PY'

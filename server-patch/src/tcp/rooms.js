@@ -40,6 +40,7 @@ const logger = require('../logger');
 const { lookup } = require('../protocol/protos');
 const { getBus } = require('../bus/instance');
 const { EProtocol, ECustomRoom, ECustomRoomErr } = require('./protocol');
+const roommaps = require('./_roommaps');
 const { loadoutSnapshot } = require('../handlers/_skillLoadout');
 
 const ROOMS_KEY = 'rooms';
@@ -92,7 +93,7 @@ async function withRoomLock(bus, roomId, fn) {
 
 // --- record <-> proto -------------------------------------------------------
 
-function memberFromAccount(account, groupId, seat, role = ROLE_MEMBER) {
+function memberFromAccount(account, groupId, seat, role = ROLE_MEMBER, availableMaps) {
   const loadout = loadoutSnapshot(account || {});
   return {
     account_id: Number(account.uid || account.account_id || 0),
@@ -118,7 +119,10 @@ function memberFromAccount(account, groupId, seat, role = ROLE_MEMBER) {
     rank: account.rank || 0,
     ranking_points: account.ranking_points || 0,
     cs_rank: account.cs_rank || 0,
-    cs_ranking_points: account.cs_ranking_points || 0
+    cs_ranking_points: account.cs_ranking_points || 0,
+    // Pack map terunduh laporan klien (RoomCreate/Join available_maps),
+    // bukan tebakan: kosong = belum melapor.
+    available_maps: roommaps.downloadedFor(account, availableMaps)
   };
 }
 
@@ -128,10 +132,14 @@ function playerInfo(m, mapId) {
     head_pic: m.head_pic || 0, banner_id: m.banner_id || 0, ready: true,
     role: m.role || ROLE_MEMBER, rank: m.rank || 0, ranking_points: 0,
     cs_rank: m.cs_rank || 0, cs_ranking_points: 0,
-    // A FILLED seat's name is drawn GRAY (NAME_WARNING — reads as "offline") unless its
-    // available_maps CONTAINS RoomInfo.map_id (UIRoomPlayerItemController::SetUIData @0x2bc0ce0).
-    // Advertise the room's map so connected members render white/normal.
-    available_maps: mapId ? [mapId] : []
+    // Pack terunduh ASLI anggota (laporan klien). Dulu dipalsukan
+    // [room.map_id] untuk semua: anggota belum unduh tampak sudah
+    // punya pack dan host tidak tahu map lain yang terunduh.
+    // Belum melapor (kosong) -> [mapId] lama agar nama tidak abu-abu
+    // hanya karena belum ada laporan; itu bukan klaim terunduh.
+    available_maps: (Array.isArray(m.available_maps) && m.available_maps.length)
+      ? roommaps.normalizeMapIds(m.available_maps)
+      : (mapId ? [mapId] : [])
   };
 }
 
@@ -163,7 +171,7 @@ function toRoomInfo(room) {
     max_member_num: room.max_member_num, max_spectator_num: room.max_spectator_num,
     state: room.state, code: room.code, groups,
     spectators: spectatorMembers(room).map((m) => playerInfo(m, room.map_id)),
-    enable_death_spectate: !!room.enable_death_spectate, room_type: room.room_type || ROOM_TYPE_CASUAL,
+    enable_death_spectate: true, room_type: room.room_type || ROOM_TYPE_CASUAL,
     match_times: room.match_times || 0, level_visual_style: room.level_visual_style || 0,
     room_setting: room.room_setting || 0, room_setting2: room.room_setting2 || 0,
     is_cs_advanced: !!room.is_cs_advanced,
@@ -215,6 +223,7 @@ async function create(account, req) {
   const accountId = Number(account.uid || account.account_id || 0);
   if (await bus.hget(MEMBERS_KEY, String(accountId))) throw new RoomError(ECustomRoomErr.ALREADYINROOM);
 
+  roommaps.rememberDownloaded(account, req.available_maps);
   const id = await bus.incr(SEQ_KEY);
   const room = {
     id,
@@ -233,15 +242,24 @@ async function create(account, req) {
     max_spectator_num: Math.max(MIN_SPECTATORS, req.max_spectator_num || 0),
     state: ROOM_STATE.WAITING,
     room_type: req.room_type || ROOM_TYPE_CASUAL,
-    enable_death_spectate: !!req.enable_death_spectate,
+    enable_death_spectate: true, // v2.36 floor: death spectate selalu hidup di room
     level_visual_style: req.level_visual_style || 0,
     room_setting: req.room_setting || 0,
     room_setting2: req.room_setting2 || 0,
     is_cs_advanced: !!req.is_cs_advanced,
     cs_advanced_b64: Buffer.isBuffer(req.cs_advanced_setting) ? req.cs_advanced_setting.toString('base64') : '',
-    members: [memberFromAccount(account, 1, 0, ROLE_MEMBER)], // owner: team 1, seat 0
+    members: [memberFromAccount(account, 1, 0, ROLE_MEMBER, req.available_maps)], // owner: team 1, seat 0
+    // Pilihan map BR host yang pack-nya terunduh (untuk UI/log).
+    map_choices: roommaps.roomBrMapChoices(account, req.available_maps),
     createdAt: Date.now()
   };
+  // Map BR pilihan host hanya dipertahankan bila pack-nya terunduh
+  // menurut laporan host; belum unduh -> Bermuda, tidak dipaksa.
+  const gatedCreate = roommaps.resolveRoomMap(room, [room.members[0].available_maps]);
+  if (gatedCreate.fallback) {
+    logger.info(`[room] CREATE map ${room.map_id} -> ${gatedCreate.map_id} (${gatedCreate.reason})`);
+    room.map_id = gatedCreate.map_id;
+  }
   await saveRoom(bus, room);
   await bus.hset(MEMBERS_KEY, String(accountId), String(id));
   logger.info(`[room] CREATE id=${id} owner=${accountId} code=${room.code} mode=${room.game_mode} adv=${room.is_cs_advanced}`);
@@ -279,6 +297,7 @@ async function join(account, req, opts = {}) {
   const bus = getBus();
   if (!bus) throw new RoomError(ECustomRoomErr.NOROOM);
   const accountId = Number(account.uid || account.account_id || 0);
+  roommaps.rememberDownloaded(account, req && req.available_maps);
 
   // Resolve the target room (by id, else by join-code) BEFORE taking its lock.
   let roomId = Number(req.room_id || 0);
@@ -306,14 +325,14 @@ async function join(account, req, opts = {}) {
       if (spectatorMembers(room).length >= maxSpec) {
         throw new RoomError(ECustomRoomErr.REACHMAXSPECTATORS);
       }
-      joiner = memberFromAccount(account, 0, -1, ROLE_SPECTATOR);
+      joiner = memberFromAccount(account, 0, -1, ROLE_SPECTATOR, req.available_maps);
     } else {
       if (playingMembers(room).length >= room.max_member_num) {
         throw new RoomError(ECustomRoomErr.REACHMAXMEMBERS);
       }
       const groupId = pickTeam(room);
       const seat = freeSeat(room, groupId);
-      joiner = memberFromAccount(account, groupId, seat >= 0 ? seat : 0, ROLE_MEMBER);
+      joiner = memberFromAccount(account, groupId, seat >= 0 ? seat : 0, ROLE_MEMBER, req.available_maps);
     }
     room.members.push(joiner);
     await saveRoom(bus, room);
@@ -398,7 +417,7 @@ async function change(account, req) {
       room.max_spectator_num = Math.max(MIN_SPECTATORS, req.max_spectator_num);
     }
     if (Number(req.room_type)) room.room_type = Number(req.room_type);
-    if (req.enable_death_spectate != null) room.enable_death_spectate = !!req.enable_death_spectate;
+    room.enable_death_spectate = true; // v2.36 floor, abaikan false dari klien
     if (req.level_visual_style != null) room.level_visual_style = req.level_visual_style;
     room.room_setting = req.room_setting || 0;
     room.room_setting2 = req.room_setting2 || 0;
@@ -407,9 +426,54 @@ async function change(account, req) {
       room.cs_advanced_b64 = req.cs_advanced_setting.toString('base64');
       room.is_cs_advanced = true;
     }
+    // Gating pack: map BR baru hanya bila semua anggota yang
+    // melapor punya pack-nya; beda pack -> Bermuda satu bucket.
+    const gatedChange = roommaps.resolveRoomMap(room,
+      room.members.map((m) => m.available_maps));
+    if (gatedChange.fallback) {
+      logger.info(`[room] CHANGE map ${room.map_id} -> ${gatedChange.map_id} (${gatedChange.reason})`);
+      room.map_id = gatedChange.map_id;
+    }
+    const hostMember = room.members.find((m) => m.account_id === room.owner);
+    room.map_choices = roommaps.roomBrMapChoices(null,
+      hostMember ? hostMember.available_maps : []);
     await saveRoom(bus, room);
     logger.info(`[room] CHANGE id=${room.id} setting=${room.room_setting} setting2=${room.room_setting2} adv=${room.is_cs_advanced}`);
     return { room };
+  });
+}
+
+// ROOM CHANGEAVAILABLEMAPS (33): klien melapor pack map yang baru
+// selesai diunduh selagi di room. Simpan di anggota + akun, segarkan
+// pilihan host, dan bila map room kini dimiliki semua yang melapor
+// tidak ada perubahan paksa; gating ulang hanya menurunkan ke
+// Bermuda bila map terpilih ternyata tidak dimiliki anggota.
+async function changeAvailableMaps(account, req) {
+  const bus = getBus();
+  if (!bus) throw new RoomError(ECustomRoomErr.NOROOM);
+  const accountId = Number(account.uid || account.account_id || 0);
+  const roomId = Number(req && req.room_id) ||
+    Number(await bus.hget(MEMBERS_KEY, String(accountId)) || 0);
+  if (!roomId) throw new RoomError(ECustomRoomErr.NOTINROOM);
+  const clean = roommaps.rememberDownloaded(account, req && req.available_maps);
+  return withRoomLock(bus, roomId, async () => {
+    const room = await loadRoom(bus, roomId);
+    if (!room) throw new RoomError(ECustomRoomErr.NOROOM);
+    const m = room.members.find((x) => x.account_id === accountId);
+    if (!m) throw new RoomError(ECustomRoomErr.NOTINROOM);
+    if (clean.length) m.available_maps = clean;
+    const hostMember = room.members.find((x) => x.account_id === room.owner);
+    room.map_choices = roommaps.roomBrMapChoices(null,
+      hostMember ? hostMember.available_maps : []);
+    const gated = roommaps.resolveRoomMap(room,
+      room.members.map((x) => x.available_maps));
+    if (gated.fallback && Number(room.game_mode) === 1) {
+      logger.info(`[room] AVAILABLEMAPS map ${room.map_id} -> ${gated.map_id} (${gated.reason})`);
+      room.map_id = gated.map_id;
+    }
+    await saveRoom(bus, room);
+    logger.info(`[room] CHANGEAVAILABLEMAPS id=${room.id} uid=${accountId} available=[${(m.available_maps || []).join(',')}] choices=[${room.map_choices.join(',')}]`);
+    return { room, member: m, available_maps: m.available_maps || [] };
   });
 }
 
@@ -504,6 +568,14 @@ async function startMatch(ownerId, roomId) {
     if (room.state !== ROOM_STATE.WAITING) throw new RoomError(ECustomRoomErr.ROOMINGAME);
     // Flip to INGAME: hides the room from RoomList (list() filters WAITING) and makes join() reject
     // with ROOMINGAME(6) while the match is on. reenter() flips it back to WAITING on return.
+    // Gerbang terakhir pack: anggota beda pack tidak dipecah dan
+    // yang belum unduh tidak dipaksa masuk scene map terpilih.
+    const gatedStart = roommaps.resolveRoomMap(room,
+      room.members.map((m) => m.available_maps));
+    if (gatedStart.fallback) {
+      logger.info(`[room] START map ${room.map_id} -> ${gatedStart.map_id} (${gatedStart.reason})`);
+      room.map_id = gatedStart.map_id;
+    }
     room.state = ROOM_STATE.INGAME;
     await saveRoom(bus, room);
     logger.info(`[room] START id=${room.id} owner=${ownerId} members=${room.members.length} -> launch (room INGAME, kept alive)`);
@@ -608,7 +680,7 @@ async function handleDisconnect(accountId) {
 
 module.exports = {
   ROOM_STATE, ROLE_MEMBER, ROLE_SPECTATOR, isSpectator, playingMembers, spectatorMembers,
-  create, list, join, leave, kick, change, setReady, switchSeat, startMatch, reenter, get, roomIdOf,
+  create, list, join, leave, kick, change, changeAvailableMaps, setReady, switchSeat, startMatch, reenter, get, roomIdOf,
   toRoomInfo, toBasicInfo, playerInfo,
   pushToAccount, broadcast,
   joinNtf, leaveNtf, kickNtf, setReadyNtf, dismissNtf, runOp, handleDisconnect,

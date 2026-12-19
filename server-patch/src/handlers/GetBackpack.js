@@ -8,7 +8,12 @@
  * Overlay change (Evo Gun fix): evo weapon skins (907<variant>9<set><level>,
  * see _evo.js) are exempt from the (id % 100000) > 32000 unlock-all filter —
  * their sub-ids are 92401..94517, so the filter silently excluded every Evo
- * Gun from unlock-all backpacks. Skill overlay: selected_items is rebuilt
+ * Gun from unlock-all backpacks. Full-max + dedupe (Kas report): unlock-all
+ * now grants ONLY the max level of each evo chain (30 guns, not all 202
+ * level ids), persisted duplicate entries are merged and persisted
+ * below-max evo skins dropped on read (evo.cleanAccountBackpack, saved
+ * via the existing savePlayer below), and the response never carries the
+ * same item id twice. Skill overlay: selected_items is rebuilt
  * from the selected profile including skill slots 0..3 (see
  * _skillLoadout.js); previously slots stayed zero/stale after login or
  * unlock-all, so character skills could not be used in any mode.
@@ -28,6 +33,7 @@ const {
 // items.json (6,6 MB) di-require + diindeks saat bootstrap dan seluruh
 // objek barisnya tertahan di heap; isi respons tidak berubah.
 const itemsCatalog = require('./_items');
+const evo = require('./_evo');
 const { BLOCKED_AVATARS } = require('../db/avatars');
 
 function handleGetBackpack(reqObj, ctx) {
@@ -38,6 +44,20 @@ function handleGetBackpack(reqObj, ctx) {
     // equiped_skills, leaving selected_items.slots at zero or belonging to
     // the previous character.  Normalise the whole loadout atomically.
     normalizeAccountLoadout(account);
+    // Bersihkan data duplikat yang sudah terlanjur tersimpan (entri id
+    // sama digabung max-menang; akun unlock-all: evo di bawah level
+    // maks dibuang + equip diarahkan ke level maks). Idempoten dan
+    // ikut tersimpan oleh savePlayer di bawah.
+    evo.cleanAccountBackpack(account);
+    // Lagu post-OB30 (913 sub-id >32000) tidak dikenal klien 1.70 dan
+    // dibuang diam-diam di koleksi MUSIC; bersihkan dari backpack
+    // tersimpan (grant BACKSOUNDALL lama) supaya koleksi bersih.
+    if (account.backpack && Array.isArray(account.backpack.items)) {
+        account.backpack.items = account.backpack.items.filter((it) => {
+            const id = Number(it && it.id);
+            return !(id >= 913000000 && id <= 913999999 && (id % 100000) > 32000);
+        });
+    }
     const wallet = ensureWallet(account);
     if (typeof ctx.savePlayer === 'function') ctx.savePlayer();
 
@@ -54,6 +74,7 @@ function handleGetBackpack(reqObj, ctx) {
     }
 
     const items = [];
+    const pushedIds = new Set();
     if (allUnlocked) {
         const baseIds = itemsCatalog.baseIds();
         for (let i = 0; i < baseIds.length; i++) {
@@ -65,6 +86,12 @@ function handleGetBackpack(reqObj, ctx) {
             if (BLOCKED_AVATARS.has(id)) continue;
             if (id === epBadgeId) continue;
             if (persistedById.has(id)) continue;
+            if (pushedIds.has(id)) continue;
+            // Evo Gun full max: hanya level maks tiap rantai yang
+            // diberikan; level di bawahnya adalah data duplikat gun
+            // yang sama.
+            if (evo.isEvoSkin(id) && !evo.isMaxLevelSkin(id)) continue;
+            pushedIds.add(id);
             items.push(itemsCatalog.baseItemAt(i));
         }
     }
@@ -73,11 +100,13 @@ function handleGetBackpack(reqObj, ctx) {
     for (const [pid, pit] of persistedById.entries()) {
         if (BLOCKED_AVATARS.has(pid)) continue;
         if (pid === epBadgeId) continue;
+        if (pushedIds.has(pid)) continue;
         const cnt = Math.max(0, Math.trunc(Number(pit.cnt || 0)));
         if (cnt <= 0) continue;
         const merged = makeInventoryItem(pid, cnt, pit.history_owned_cnt || cnt);
         merged.expire_time = Number(pit.expire_time || 0);
         merged.left_expire_time = Number(pit.left_expire_time || 0);
+        pushedIds.add(pid);
         items.push(merged);
     }
 
@@ -99,7 +128,12 @@ function handleGetBackpack(reqObj, ctx) {
     ];
     const presentIds = new Set(items.map((it) => Number(it.id)));
     for (const rawId of extraIds) {
-        const eid = Number(rawId);
+        let eid = Number(rawId);
+        // Equip/profil lama yang masih menunjuk evo di bawah maks pada
+        // akun unlock-all diarahkan ke level maks rantainya.
+        if (allUnlocked && evo.isEvoSkin(eid) && !evo.isMaxLevelSkin(eid)) {
+            eid = evo.chainMaxId(eid);
+        }
         if (!eid || BLOCKED_AVATARS.has(eid)
             || eid === epBadgeId || presentIds.has(eid)) continue;
         // Skip small skill IDs (e.g. 106, 3606) that aren't inventory items
@@ -109,10 +143,13 @@ function handleGetBackpack(reqObj, ctx) {
         items.push(found || makeInventoryItem(eid, 1, 1));
     }
 
-    if (epBadgeCount > 0) {
+    if (epBadgeCount > 0 && !presentIds.has(epBadgeId)) {
         items.push(makeInventoryItem(epBadgeId, epBadgeCount, epBadgeCount));
     }
 
+    // Backsound dimiliki+terpilih tersinkron cloud (dedupe tanda;
+    // hanya akun auth gateway, fire-and-forget/antre offline).
+    try { require('../utils/socialCloud').syncBacksoundSoon(account); } catch (_) {}
     // Tanpa log per poll: http.finish sudah mencatat uid + respons penuh.
     return {
         wallet: {

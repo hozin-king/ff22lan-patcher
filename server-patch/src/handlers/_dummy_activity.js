@@ -28,18 +28,18 @@
  *                    the next arrives next bucket. The pending requester is
  *                    excluded from the friend list until resolved.
  *  - invite:         every 2 buckets, alternating group / custom-room
- *                    invite from a rotating dummy captain, pushed over the
- *                    notification channel (gw.push) once per invite. The
- *                    invite target is always joinable (deterministic
- *                    group_id = dummy uid, room_id = reserved dummy room),
- *                    so a missed push never blocks accepting.
+ *                    invite from a rotating dummy captain. Sejak v2.24.0
+ *                    push gw.push-nya dimatikan (tersangka popup
+ *                    "Jaringan Sedang Sibuk"); undangan tetap terlihat
+ *                    lewat mail/marquee/daftar room. The invite target
+ *                    is always joinable (deterministic group_id = dummy
+ *                    uid, room_id = reserved dummy room).
  */
 
 const dummy = require('./_dummy');
 const rich = require('./_richtext');
 const { getBus } = require('../bus/instance');
 const { lookup } = require('../protocol/protos');
-const { EProtocol, EGroup, ECustomRoom, EFriend } = require('../tcp/protocol');
 
 // Reserved id spaces (real room ids come from the room:seq counter starting
 // at 1, real mail ids are small; dummy players are 990000001+, guilds
@@ -267,6 +267,12 @@ async function pushToCaller(account, protocol, cmd, typeName, obj, logger) {
     const T = lookup(typeName);
     if (!T) return false;
     const content = Buffer.from(T.encode(T.fromObject(obj)).finish());
+    // Log pembeda push (tanpa isi): protocol/cmd/tipe/ukuran cukup
+    // untuk mencocokkan push mana yang mendahului error klien.
+    if (logger) {
+      logger.info(`[dummy] push protocol=${protocol} cmd=${cmd} ` +
+        `type=${typeName} bytes=${content.length} -> uid=${account.uid}`);
+    }
     await bus.publishPS('gw.push', 'GatewayPush', {
       target_account_id: Number(account.uid), protocol, cmd, content
     });
@@ -288,37 +294,31 @@ async function touch(ctx, nowMs = Date.now()) {
   try {
     const ev = ensureSocial(account, nowMs);
     if (ev.changed && typeof ctx.savePlayer === 'function') ctx.savePlayer();
-    if (ev.friendRequestIsNew && ev.friendRequest) {
-      const asker = dummy.dummyAccountById(ev.friendRequest.dummy_id, account.region);
-      if (asker) {
-        const { buildAccountInfoBasic, DEFAULT_REGION } = require('./_shared');
-        const basic = buildAccountInfoBasic(asker);
-        basic.region = account.region || DEFAULT_REGION;
-        await pushToCaller(account, EProtocol.FRIEND, EFriend.REQUEST_NTF,
-          'AccountInfoBasic', basic, ctx.logger);
-      }
+    // Push REQUEST_NTF (protocol=6 cmd=1, AccountInfoBasic) SENGAJA
+    // tidak dikirim sejak v2.23.0. Di log perangkat 18 dan 19 Des,
+    // ProtoException deserialisasi TCP muncul 12-21 ms sesudah push
+    // ini; push undangan sesudahnya berubah (room/grup), push ini
+    // konstan. Daftar request tetap terbaca klien lewat HTTP
+    // GetFriendRequestList, jadi tidak ada yang hilang selain
+    // notifikasi real-time-nya.
+    if (ev.friendRequestIsNew && ev.friendRequest && ctx.logger) {
+      ctx.logger.info(`[dummy] friend request pending dummy=` +
+        `${ev.friendRequest.dummy_id} (push REQUEST_NTF dimatikan)`);
     }
-    if (ev.inviteIsNew && ev.invite) {
-      const inviter = dummy.dummyAccountById(ev.invite.dummy_id, account.region);
-      if (inviter && ev.invite.kind === 'group') {
-        await pushToCaller(account, EProtocol.GROUP, EGroup.INVITE_NTF, 'tcp.GroupInviteNtf', {
-          group_id: ev.invite.group_id,
-          inviter_info: groupMemberInfo(inviter, [1]),
-          map_ids: [1], game_mode: ev.invite.game_mode || 1, group_mode: 3, match_mode: 1,
-          secret_code: ''
-        }, ctx.logger);
-      } else if (inviter && ev.invite.kind === 'room') {
-        const spec = dummyRoomSpec(ev.invite.room_id, nowMs);
-        await pushToCaller(account, EProtocol.ROOM, ECustomRoom.INVITE_NTF, 'tcp.RoomInviteNtf', {
-          room_id: ev.invite.room_id,
-          inviter_info: roomPlayerInfo(inviter, 1, spec ? spec.map_id : 1),
-          map_id: spec ? spec.map_id : 1,
-          game_mode: ev.invite.game_mode || 1,
-          group_mode: spec ? spec.group_mode : 3,
-          owner_id: Number(inviter.uid),
-          room_type: spec ? spec.room_type : 1
-        }, ctx.logger);
-      }
+    // Push undangan grup/room juga SENGAJA tidak dikirim sejak
+    // v2.24.0. Log perangkat 19 Des 07:44 (v2.23.0): ProtoException
+    // sudah hilang, tetapi popup "Jaringan Sedang Sibuk" tetap muncul
+    // dan satu-satunya gw.push sesi itu adalah ROOM/INVITE_NTF
+    // (protocol=14 cmd=23, tcp.RoomInviteNtf, 70 byte) 137 ms sesudah
+    // auth notify, sebelum lobby siap. Server asli tidak pernah
+    // mengirim RoomInviteNtf; tipenya tebakan dari nama proto dan
+    // room_type diisi nilai di luar enum SimpleJSON.Type. Undangan
+    // grup dimatikan sekalian agar satu variabel bersih: state
+    // undangan, mail, marquee, daftar room, dan jalur accept tetap
+    // hidup, yang hilang hanya notifikasi real-time-nya.
+    if (ev.inviteIsNew && ev.invite && ctx.logger) {
+      ctx.logger.info(`[dummy] invite pending kind=${ev.invite.kind} ` +
+        `dummy=${ev.invite.dummy_id} (push INVITE_NTF dimatikan)`);
     }
     if (ctx.logger && (ev.likesGranted || ev.friendRequestIsNew || ev.inviteIsNew)) {
       ctx.logger.info(`[dummy] activity uid=${account.uid} likes=+${ev.likesGranted} ` +

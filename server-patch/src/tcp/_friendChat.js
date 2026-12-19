@@ -38,6 +38,7 @@
 
 const dummy = require('../handlers/_dummy');
 const dummyChat = require('./_dummyChat');
+const moderation = require('./_chatModeration');
 
 const PROTOCOL_CHANNEL = dummyChat.PROTOCOL_CHANNEL; // 18
 const SUBCMD_TEXT_MSG_NTF = dummyChat.SUBCMD_TEXT_MSG_NTF; // 2
@@ -78,7 +79,7 @@ function recordDm(senderId, peerId, msg) {
   const store = pairStore(senderId, peerId);
   store.messages.push({
     sender_id: Number(senderId),
-    content: String(msg.content || ''),
+    content: moderation.censorText(String(msg.content || '')).text,
     send_at: Number(msg.send_at) || Math.floor(Date.now() / 1000),
     profile: Object.assign({}, msg.profile || {})
   });
@@ -221,6 +222,11 @@ function buildWhisperMsg(account, peerId, content, opts = {}) {
  */
 function deliverToAccount(gateway, uid, msg) {
   if (!gateway) return false;
+  // Block/mute pribadi penerima: pesan pengirim itu tidak dikirim
+  // (echo pengirim sendiri tidak pernah disembunyikan).
+  if (msg && moderation.isHidden(uid, msg.sender_id, msg.channel_type)) return false;
+  if (msg && Number(uid) !== Number(msg.sender_id)
+      && moderation.isMessageHidden(msg.sender_id, msg.content)) return false;
   const entry = dummyChat.pickEntry(gateway, uid);
   if (entry && typeof gateway.notifyEntry === 'function') {
     return !!gateway.notifyEntry(entry, PROTOCOL_CHANNEL, SUBCMD_TEXT_MSG_NTF, 'tcp.TextMsgReq', msg);
@@ -326,11 +332,13 @@ function replayDmHistory(gateway, entry, opts = {}) {
     if (!history.length) continue;
     entry.dmReplayedPairs.add(key);
     for (const m of history) {
+      if (moderation.isHidden(uid, m.sender_id, CHANNEL_TYPE_WHISPER)) continue;
+      if (moderation.isMessageHidden(m.sender_id, m.content)) continue;
       const msg = {
         sender_id: m.sender_id,
         channel_id: peerId, // thread key for this client is always the peer
         channel_type: CHANNEL_TYPE_WHISPER,
-        content: m.content,
+        content: moderation.censorText(String(m.content || '')).text,
         send_at: m.send_at,
         group_id: 0,
         msg_type: 0,

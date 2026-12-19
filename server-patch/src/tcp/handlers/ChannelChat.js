@@ -54,9 +54,13 @@
 const { EProtocol, enumValues } = require('../protocol');
 const dummyChat = require('../_dummyChat');
 const friendChat = require('../_friendChat');
+const moderation = require('../_chatModeration');
+let eventLog = null;
+try { eventLog = require('../../utils/eventLog'); } catch (_) { eventLog = null; }
 const groups = require('../groups');
 const dummy = require('../../handlers/_dummy');
 const { EGroup } = require('../protocol');
+let socialCloud; try { socialCloud = require('../../utils/socialCloud'); } catch (e) { socialCloud = { mirrorChat(){}, refresh(){}, getCached(){ return null; } }; }
 
 const EChannel = enumValues('tcp.EChannel.Proto'); // TEXT_MSG=1 TEXT_MSG_NTF=2 JOIN=3 LEAVE=4 JOIN_WORLD=5
 const WORLD = dummyChat.CHANNEL_TYPE_WORLD; // 5
@@ -74,6 +78,61 @@ function isWorld(reqObj, entry) {
   return !!(entry && entry.worldChat && Number(reqObj.channel_type || 0) === 0 &&
     Number(reqObj.channel_id || 0) === Number(entry.worldChannelId || 0) &&
     Number(entry.worldChannelId || 0) !== 0);
+}
+
+
+// Moderasi chat LAN: perintah /block /mute /report ditelan di sini,
+// pesan lain disensor "***"/diblokir sebelum relay+riwayat+mirror.
+// Log ringkas hanya uid/kanal/kategori/aksi, tanpa isi pesan.
+function handleModCommand(ctx, content) {
+  const cmd = moderation.handleCommand(ctx.account.uid, content);
+  if (!cmd) return false;
+  ctx.logger.info(`[chat-mod] command=${cmd.action} uid=${ctx.account.uid} target=${cmd.targetId} ok=${cmd.ok}` +
+    (cmd.risk != null ? ` risk=${cmd.risk} priority=${cmd.priority} reportAction=${cmd.reportAction}` : ''));
+  try { eventLog && eventLog.logEvent('social', 'chat-command', { uid: ctx.account.uid, action: cmd.action, target: cmd.targetId, ok: cmd.ok }); } catch (_) {}
+  return true;
+}
+// Perintah guild /guild (promote/demote/transfer tidak punya
+// endpoint klien 1.70; semua operasi guild juga bisa dari sini).
+// Balasan hanya ke pengirim, tidak disiarkan/dicerminkan.
+async function handleGuildCommand(ctx, content, reqObj) {
+  if (!/^\/(guild|clan)\b/i.test(content)) return false;
+  let reply = null;
+  try {
+    reply = await require('../../utils/guild')
+      .handleChatCommand(ctx.account, content);
+  } catch (e) {
+    ctx.logger.warn(`[guild] perintah chat uid=${ctx.account.uid} gagal: ${e.message}`);
+    reply = '[Guild] Terjadi kesalahan, coba lagi.';
+  }
+  if (!reply) return false;
+  const channelId = Number(reqObj && reqObj.channel_id)
+    || (ctx.entry && ctx.entry.worldChannelId)
+    || dummyChat.DEFAULT_WORLD_CHANNEL_ID;
+  for (let i = 0; i < reply.length; i += 230) {
+    const msg = dummyChat.buildTextMsg(ctx.account, reply.slice(i, i + 230), {
+      channelId, lang: (reqObj && reqObj.channel_lang) || 'id'
+    });
+    notifyEntry(ctx, ctx.entry, 2, 'tcp.TextMsgReq', msg);
+  }
+  ctx.logger.info(`[guild] perintah chat uid=${ctx.account.uid} dibalas ${reply.length} char`);
+  try { eventLog && eventLog.logEvent('social', 'guild-command', { uid: ctx.account.uid }); } catch (_) {}
+  return true;
+}
+function moderate(ctx, content, channel, isRecruit) {
+  const d = moderation.moderateMessage({ uid: ctx.account.uid, content, channel, isRecruit: !!isRecruit });
+  if (d.action !== 'allow') {
+    ctx.logger.info(`[chat-mod] ${d.action} uid=${ctx.account.uid} channel=${channel} ` +
+      `categories=${d.categories.join(',') || '-'} reason=${d.reason || '-'} strikes=${d.strikes} muteUntil=${d.muteUntil || 0}`);
+    try {
+      eventLog && eventLog.logEvent('social', 'chat-mod', {
+        uid: ctx.account.uid, channel, action: d.action,
+        categories: d.categories.join(','), reason: d.reason || '',
+        strikes: d.strikes, mute_until: d.muteUntil || 0
+      });
+    } catch (_) {}
+  }
+  return d;
 }
 
 function notifyEntry(ctx, entry, subcmd, typeName, obj) {
@@ -202,6 +261,8 @@ async function textHandler(reqObj, ctx) {
   if (content.length > MAX_CONTENT) return null;
   if (!content && !isRecruit) return null;
   if (ctx.entry) { ctx.entry.chatVia = true; ctx.entry.chatViaAt = Date.now(); }
+  if (!isRecruit && handleModCommand(ctx, content)) return null;
+  if (!isRecruit && await handleGuildCommand(ctx, content, reqObj)) return null;
   const channelType = Number(reqObj.channel_type);
 
   if (channelType === WHISPER) {
@@ -210,23 +271,53 @@ async function textHandler(reqObj, ctx) {
     const peerId = Number(reqObj.channel_id) || Number(reqObj.group_id) || 0;
     ctx.logger.info(`[tcp] CHANNEL whisper uid=${ctx.account.uid} peer=${peerId} ` +
       `channel_id=${reqObj.channel_id} group_id=${reqObj.group_id || 0} ` +
-      `extra=${String(reqObj.extra_info || '').slice(0, 40)} via=${ctx.connKind || 'notify'}: ${content.slice(0, 80)}`);
+      `len=${content.length} via=${ctx.connKind || 'notify'}`);
     if (!peerId || peerId === Number(ctx.account.uid)) {
       ctx.logger.warn(`[tcp] CHANNEL whisper uid=${ctx.account.uid} dropped: no valid peer id`);
       return null;
     }
+    const mod = moderate(ctx, content, 'dm', false);
+    if (mod.action === 'block') return null;
     const res = friendChat.handleWhisper({
       gateway: ctx.gateway,
       logger: ctx.logger,
       account: ctx.account,
       entry: ctx.entry,
       peerId,
-      content,
+      content: mod.content,
       lang: reqObj.channel_lang || (ctx.entry && ctx.entry.worldLang) || 'id'
     });
     ctx.logger.info(`[tcp] CHANNEL whisper uid=${ctx.account.uid} -> peer=${peerId} ` +
       `echo=${res.echoed} delivered=${res.delivered} dummy=${res.peerIsDummy} reply=${res.dummyReplyScheduled}`);
     return null; // TEXT_MSG_NTF echo/delivery above is the response
+  }
+
+  if ((channelType === 0 || channelType === 6) && !recruitGroupId) {
+    // Chat satu lobby (GROUP/GROUP_FAST): hanya anggota grup itu.
+    const groupId = Number(reqObj.channel_id) || 0;
+    let group = groupId ? await groups.get(groupId).catch(() => null) : null;
+    if (!group) group = await groups.getByAccount(ctx.account.uid).catch(() => null);
+    const memberIds = group && Array.isArray(group.members)
+      ? group.members.map((m) => Number(m.account_id)).filter(Boolean) : [];
+    if (!group || !memberIds.includes(Number(ctx.account.uid))) {
+      ctx.logger.warn(`[social] chat-grup uid=${ctx.account.uid} group=${groupId} dibuang: bukan anggota`);
+      return null;
+    }
+    const mod = moderate(ctx, content, 'group', false);
+    if (mod.action === 'block') return null;
+    const gmsg = dummyChat.buildTextMsg(ctx.account, mod.content, {
+      channelId: Number(group.id) || groupId,
+      channelType,
+      groupId: Number(group.id) || groupId,
+      lang: reqObj.channel_lang || (ctx.entry && ctx.entry.worldLang) || 'id',
+      msgType: Math.max(0, Math.min(4, Number(reqObj.msg_type) || 0))
+    });
+    let sent = 0;
+    for (const uid of new Set(memberIds)) {
+      if (friendChat.deliverToAccount(ctx.gateway, uid, gmsg)) sent += 1;
+    }
+    ctx.logger.info(`[social] chat-grup uid=${ctx.account.uid} group=${group.id} -> ${sent}/${memberIds.length} anggota`);
+    return null;
   }
 
   if (!isWorld(reqObj, ctx.entry)) {
@@ -242,6 +333,8 @@ async function textHandler(reqObj, ctx) {
     }
     ctx.logger.info(`[tcp] CHANNEL recruit non-world type=${channelType} uid=${ctx.account.uid} group=${recruitGroupId} (relayed as world recruit)`);
   }
+  const mod = moderate(ctx, content, isRecruit ? 'recruit' : 'world', isRecruit);
+  if (mod.action === 'block') return null;
   const channelId = Number(reqObj.channel_id) ||
     (ctx.entry && ctx.entry.worldChannelId) || dummyChat.DEFAULT_WORLD_CHANNEL_ID;
   // Layered bypass: a client whose chat UI opened without a JOIN_CHANNEL
@@ -274,7 +367,7 @@ async function textHandler(reqObj, ctx) {
       ctx.logger.warn(`[tcp] CHANNEL implicit-join history replay failed: ${e.message}`);
     }
   }
-  const msg = dummyChat.buildTextMsg(ctx.account, content, {
+  const msg = dummyChat.buildTextMsg(ctx.account, mod.content, {
     channelId,
     lang: reqObj.channel_lang || (ctx.entry && ctx.entry.worldLang) || 'id',
     // Preserve the recruit payload exactly (group_id files the post under
@@ -286,15 +379,15 @@ async function textHandler(reqObj, ctx) {
   });
   const sent = dummyChat.broadcastViaGateway(ctx.gateway, msg);
   if (sent > 0) dummyChat.recordWorldMessage(msg);
-  ctx.logger.info(`[tcp] CHANNEL world uid=${ctx.account.uid} -> ${sent} player(s) via=${ctx.connKind || 'notify'}` +
-    `${isRecruit ? ` RECRUIT group=${recruitGroupId} msg_type=${msg.msg_type} extra=${extraInfo.slice(0, 80)}` : ''}: ${content.slice(0, 80)}`);
+  ctx.logger.info(`[tcp] CHANNEL world uid=${ctx.account.uid} -> ${sent} player(s) via=${ctx.connKind || 'notify'} len=${mod.content.length}` +
+    `${isRecruit ? ` RECRUIT group=${recruitGroupId} msg_type=${msg.msg_type}` : ''}`);
   if (isRecruit) {
     scheduleDummyRecruitJoin(reqObj, ctx, recruitGroupId);
     return null;
   }
   // Dummy reply (gated + rate-limited inside; no-op when dummy chat is off).
   try {
-    dummyChat.forGateway(ctx.gateway, ctx.logger).onPlayerMessage(ctx.account, content);
+    dummyChat.forGateway(ctx.gateway, ctx.logger).onPlayerMessage(ctx.account, mod.content);
   } catch (e) {
     ctx.logger.warn(`[tcp] dummy-chat reply failed: ${e.message}`);
   }

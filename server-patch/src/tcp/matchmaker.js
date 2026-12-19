@@ -118,6 +118,7 @@
 
 const crypto = require('crypto');
 const logger = require('../logger');
+const { logEvent } = require('../utils/eventLog');
 const config = require('../../config/default');
 const jwt = require('../utils/jwt');
 const { normalizeAccountRank } = require('../db/rank');
@@ -147,6 +148,92 @@ const RENEW_MS = Math.max(1000, Math.floor(LEASE_MS / 3));      // renew the lea
 const QUEUE_KEY = 'mmqueue';   // Redis hash: accountId -> JSON { node, mode, joinedAt }
 const SEQ_KEY = 'mm:matchseq'; // Redis INCR: globally-unique, monotonic, restart-safe match id
 const LOCK_KEY = 'mm:leader';  // Redis lease: the ACTIVE matchmaker holds this (leader election)
+const BR_RANKED_LAN_QUEUE = process.env.FF22_BR_RANKED_LAN_QUEUE !== '0';
+const BR_RANKED_SETTLE_MS = Number(process.env.FF22_BR_RANKED_SETTLE_MS || 2000);
+const BR_RANKED_MAX_WAIT_MS = Number(process.env.FF22_BR_RANKED_MAX_WAIT_MS || 10000);
+const BR_RANKED_SOLO_WAIT_MS = Number(process.env.FF22_BR_RANKED_SOLO_WAIT_MS || 10000);
+const BR_RANKED_AVG_WAIT_SEC = Math.ceil(BR_RANKED_MAX_WAIT_MS / 1000);
+const BR_RANKED_MAX_HUMANS = 14;
+const BR_TOTAL_ENTITIES = 42;
+function isBRRankedLan(mode) {
+  return BR_RANKED_LAN_QUEUE && Number(mode && mode.game_mode) === 1
+    && Number(mode && mode.match_mode) === 2;
+}
+function decideBRRankedForm(entries, now, cfg) {
+  const c = cfg || {};
+  const settle = Number(c.settleMs != null ? c.settleMs : BR_RANKED_SETTLE_MS);
+  const maxWait = Number(c.maxWaitMs != null ? c.maxWaitMs : BR_RANKED_MAX_WAIT_MS);
+  const soloWait = Number(c.soloWaitMs != null ? c.soloWaitMs : BR_RANKED_SOLO_WAIT_MS);
+  if (!Array.isArray(entries) || !entries.length) return false;
+  const first = Number(entries[0].joinedAt) || now;
+  const last = Number(entries[entries.length - 1].joinedAt) || first;
+  if (now - first >= maxWait) return true;
+  if (entries.length >= 2) return now - last >= settle;
+  return now - first >= soloWait;
+}
+// Bermuda Remastered kandidat client-side: map5 NeoParadise,
+// map21 NeoParadise_MAX. Picker + download pack murni di klien;
+// matchserver hanya world/nav Bermuda klasik, jadi menghormati
+// 5/21 hanya berarti token/suss membawa map_id itu agar klien
+// memuat scene-nya — bukan klaim playable/world Remastered.
+const REMASTERED_MAPS = Object.freeze([5, 21]);
+
+function sanitizeMapIdsEarly(list) {
+  const out = [];
+  for (const v of (Array.isArray(list) ? list : [])) {
+    const n = Number(v);
+    if (Number.isInteger(n) && n > 0 && n !== 99 && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+// Keputusan map BR murni, sama persis Minimal+GM: hanya pilihan
+// TUNGGAL 5/21 yang ada di available_maps (sudah download) yang
+// lolos; guest belum download / tidak lapor / pilihan multi /
+// map lain -> fallback Bermuda klasik tercatat.
+function resolveBermudaChoice(mode, availableLists) {
+  const m = mode || {};
+  const choice = sanitizeMapIdsEarly(m.map_ids).length
+    ? sanitizeMapIdsEarly(m.map_ids)
+    : [Number(m.map_id) || 1];
+  let reported = null;
+  const lists = Array.isArray(availableLists) && availableLists.length
+    ? availableLists : [m.available_maps];
+  for (const l of lists) {
+    const clean = sanitizeMapIdsEarly(l);
+    if (!clean.length) continue;
+    reported = reported === null ? [...clean]
+      : reported.filter((id) => clean.includes(id));
+  }
+  const available = reported || [];
+  const single = choice.length === 1 ? choice[0] : 0;
+  if (REMASTERED_MAPS.includes(single)) {
+    if (reported && reported.includes(single)) {
+      return { map_ids: choice, available_maps: available,
+        candidates: [single], final: single, fallback: false,
+        reason: 'remastered-downloaded' };
+    }
+    return { map_ids: choice, available_maps: available,
+      candidates: [], final: 1, fallback: true,
+      reason: reported ? 'remastered-not-downloaded' : 'available-not-reported' };
+  }
+  if (single === 1) {
+    return { map_ids: choice, available_maps: available,
+      candidates: [1], final: 1, fallback: false, reason: 'bermuda-classic' };
+  }
+  return { map_ids: choice, available_maps: available,
+    candidates: [1], final: 1, fallback: true,
+    reason: choice.length > 1 ? 'multi-choice-bermuda' : 'unsupported-map-bermuda' };
+}
+
+function canonicalBRRanked(mode) {
+  if (!isBRRankedLan(mode)) return mode;
+  const r = resolveBermudaChoice(mode);
+  return { ...mode, map_id: r.final, map_ids: r.map_ids,
+    available_maps: r.available_maps, candidates: r.candidates,
+    fallback: r.fallback, map_reason: r.reason,
+    difficulty: 0, group_mode: 0 };
+}
 
 // Address handed to the client for the UDP match server. In Docker the old
 // getLocalIp() fallback can return the container address (172.x/10.x), which is
@@ -213,9 +300,16 @@ function candidateMaps(mode) {
     ? sanitizeMapIds(m.map_ids)
     : [Number(m.map_id) || BERMUDA_MAP];
   const downloaded = Number(m.game_mode) === 1 ? sanitizeMapIds(m.available_maps) : [];
+  // Remastered: hanya pilihan tunggal + sudah download (lihat
+  // resolveBermudaChoice); pilihan multi tidak pernah mengundi 5/21.
+  if (Number(m.game_mode) === 1 && choice.length === 1
+      && REMASTERED_MAPS.includes(choice[0])) {
+    return downloaded.includes(choice[0]) ? [choice[0]] : [];
+  }
   const supported = supportedMapsForMode(m);
   return choice.filter((id) => (!downloaded.length || downloaded.includes(id))
-    && (!supported || supported.includes(id)));
+    && (!supported || supported.includes(id))
+    && !REMASTERED_MAPS.includes(id));
 }
 
 // Canonicalise a mode triple. Training only exists as map 7 + game_mode
@@ -293,10 +387,20 @@ function pickMatchMap(rawMode, entries, rng = Math.random) {
   }
   const supported = supportedMapsForMode(mode);
   const inDownloaded = (id) => downloaded === null || downloaded.includes(id);
-  const candidates = (choice || []).filter((id) => inDownloaded(id)
-    && (!supported || supported.includes(id)));
+  // Pilihan tunggal Remastered yang terdownload SEMUA entri lolos
+  // sebagai satu-satunya kandidat; satu guest belum download ->
+  // kandidat kosong -> fallback Bermuda di bawah, tercatat.
+  const remasteredSingle = Number(mode.game_mode) === 1
+    && (choice || []).length === 1 && REMASTERED_MAPS.includes(choice[0])
+    ? choice[0] : 0;
+  const candidates = remasteredSingle
+    ? (downloaded && downloaded.includes(remasteredSingle) ? [remasteredSingle] : [])
+    : (choice || []).filter((id) => inDownloaded(id)
+      && (!supported || supported.includes(id))
+      && !REMASTERED_MAPS.includes(id));
   const unsupported = supported
-    ? (choice || []).filter((id) => inDownloaded(id) && !supported.includes(id))
+    ? (choice || []).filter((id) => inDownloaded(id) && !supported.includes(id)
+      && !(remasteredSingle && candidates.includes(id)))
     : [];
   if (candidates.length) {
     const idx = Math.min(candidates.length - 1,
@@ -320,6 +424,8 @@ function pickMatchMap(rawMode, entries, rng = Math.random) {
 // downloaded. Party members share one stamped mode (see
 // enqueueParty), so a party always lands in one bucket.
 const modeKey = (m) => {
+  // Bucket ranked per map final (Bermuda / Remastered terdownload).
+  if (isBRRankedLan(m)) return `2:1:${resolveBermudaChoice(m).final}:0:0`;
   const mode = normalizeMode(m);
   const gm = Number(mode.game_mode || 0);
   const grp = gm === 1 ? Number(mode.group_mode || 0) : 0;
@@ -409,7 +515,7 @@ function enqueue(account, _gateway, rawMode, partyId = 0) {
   const accountId = account.uid || account.account_id;
   const bus = getBus();
   if (!bus || !accountId) return Promise.resolve();
-  const mode = normalizeMode(rawMode);
+  const mode = canonicalBRRanked(normalizeMode(rawMode));
   const done = enqueueOne(bus, account, mode, partyId, 1)
     .then(() => { kickTick(); }) // semua mode: match terbentuk seketika saat cukup pemain, tanpa menunggu poll
     .catch((e) => logger.warn(`[mm] enqueue uid=${accountId}: ${e.message}`));
@@ -426,7 +532,7 @@ function enqueue(account, _gateway, rawMode, partyId = 0) {
 function enqueueParty(accounts, rawMode, partyId, availableByAccount) {
   const bus = getBus();
   if (!bus || !Array.isArray(accounts) || !accounts.length) return Promise.resolve();
-  const mode = normalizeMode(rawMode);
+  const mode = canonicalBRRanked(normalizeMode(rawMode));
   const pid = Number(partyId || 0);
   const ids = [];
   const partySize = accounts.filter((a) => Number(a && (a.uid || a.account_id) || 0)).length;
@@ -709,9 +815,12 @@ async function tick() {
       const trainingReady = isTrainingMode(entries[0].mode)
         && (entries.length >= Math.max(1, ...entries.map((e) => Number(e.partySize) || 1))
           || entries.some((e) => now - e.joinedAt >= 1500));
-      if (enough || timedOut || trainingReady) {
+      const rankedLan = isBRRankedLan(entries[0].mode);
+      if (rankedLan ? decideBRRankedForm(entries, now)
+          : (enough || timedOut || trainingReady)) {
         const isBR = entries[0]?.mode && Number(entries[0].mode.game_mode) === 1;
-        const size = isBR ? BR_MATCH_SIZE : MATCH_SIZE;
+        const size = rankedLan ? BR_RANKED_MAX_HUMANS
+          : (isBR ? BR_MATCH_SIZE : MATCH_SIZE);
         await formMatch(entries.slice(0, size));
       }
     }
@@ -727,8 +836,26 @@ async function formMatch(entries) {
   const matchId = await bus.incr(SEQ_KEY);
   // Random map, drawn once for the whole match (see pickMatchMap):
   // suss + every prepare_token below carry this one map_id.
+  const rankedLan = isBRRankedLan(entries[0].mode);
   const pick = pickMatchMap(entries[0].mode, entries);
-  const mode = { ...normalizeMode(entries[0].mode), map_id: pick.map_id };
+  const mode = rankedLan
+    ? { ...normalizeMode(entries[0].mode), map_id: pick.map_id, difficulty: 0, group_mode: 0 }
+    : { ...normalizeMode(entries[0].mode), map_id: pick.map_id };
+  if (Number(mode.game_mode) === 1) {
+    const r = resolveBermudaChoice(
+      { map_ids: pick.choice, available_maps: pick.downloaded || [] });
+    logger.info(`[map] formMatch map_ids=[${pick.choice.join(',')}] `
+      + `available_maps=[${(pick.downloaded || []).join(',')}] `
+      + `candidates=[${pick.candidates.join(',')}] final=${pick.map_id} `
+      + `fallback=${pick.fallback} reason=${r.reason}`);
+    try {
+      logEvent('matchmaking', 'map-start', {
+        map_ids: pick.choice, available_maps: pick.downloaded || [],
+        candidates: pick.candidates, final: pick.map_id,
+        fallback: pick.fallback, reason: r.reason
+      });
+    } catch (_) { /* log tidak memblokir match */ }
+  }
   if (pick.unsupported.length) {
     logger.warn(`[mm] map [${pick.unsupported.join(',')}] dipilih+terunduh tapi matchserver belum mendukungnya `
       + `(nav terbukti: [${(pick.supported || []).join(',')}]) — dikeluarkan dari undian, tidak dipaksakan`);
@@ -748,7 +875,14 @@ async function formMatch(entries) {
   const secret = '00112233445566778899aabbccddeeff'; // hex; client does HexStringToByte()
   const ids = entries.map((e) => e.accountId);
   await bus.hdel(QUEUE_KEY, ...ids); // claim: remove from the shared queue so no other tick re-forms
+  logger.info(`[mm] waiting-island bots=${Math.max(0, BR_TOTAL_ENTITIES - entries.length)} aliveExpected=${BR_TOTAL_ENTITIES} skin=bot-skin flight=airline`);
   logger.info(`[mm] MATCH #${matchId} mode=${modeKey(mode)} map=${mode.map_id} players=[${ids.join(',')}] -> ${fleetAddr || 'per-player static'}`);
+  if (rankedLan) {
+    try { logger.info(require('../utils/socialCloud').rankedNetLog(ids[0])); }
+    catch (_) { /* log tidak memblokir handoff */ }
+  }
+  try { logEvent('battle', 'start', { match_id: matchId, mode: modeKey(mode), game_mode: mode.game_mode, match_mode: mode.match_mode, map_id: mode.map_id, humans: ids.length, players: ids.slice(0, 20) }); } catch (_) {}
+  try { logEvent('player', 'match-join', { match_id: matchId, players: ids.slice(0, 20), humans: ids.length }); } catch (_) {}
 
   const Suss = lookup('MatchmakingSussNtf');
   const isBR = Number(mode.game_mode) === 1;
@@ -794,7 +928,7 @@ async function formMatch(entries) {
       if (pid > 0) {
         if (!partyTeam.has(pid)) partyTeam.set(pid, nextBRTeam++);
         team = partyTeam.get(pid);
-      } else if (groupMode > 0) {
+      } else if (groupMode > 0 || rankedLan) {
         team = nextBRTeam++;
       }
     } else if (pid > 0) {
@@ -843,7 +977,7 @@ async function formMatch(entries) {
       logger.info(`[mm] waiting-island handoff phase=waiting-join match=${matchId} `
         + `uid=${e.accountId} map=${mode.map_id} game=${mode.game_mode} `
         + `match_mode=${mode.match_mode} group=${groupMode} team=${team} `
-        + `party=${pid || 0} players=${entries.length} addr=${serverAddr} `
+        + `party=${pid || 0} players=${entries.length} botsExpected=${Math.max(0, BR_TOTAL_ENTITIES - entries.length)} addr=${serverAddr} `
         + `countdownSec=30 alive=pending-join`);
     } else {
       logger.info(`[mm] handoff phase=waiting-join match=${matchId} `
@@ -901,5 +1035,11 @@ module.exports = {
   sanitizeMapIds,
   supportedMapsForMode,
   candidateMaps,
-  pickMatchMap
+  pickMatchMap,
+  isBRRankedLan,
+  decideBRRankedForm,
+  BR_RANKED_AVG_WAIT_SEC,
+  modeKey,
+  resolveBermudaChoice,
+  REMASTERED_MAPS
 };

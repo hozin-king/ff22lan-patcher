@@ -8,6 +8,7 @@ const { getBus } = require('../bus/instance');
 const { getRepo } = require('../db/repo');
 const logger = require('../logger');
 const { handleMatchResult } = require('../servers/settlement');
+const { logEvent } = require('../utils/eventLog');
 
 function startSettlement(dir) {
   const bus = getBus();
@@ -38,6 +39,50 @@ function startSettlement(dir) {
         }
         await bus.setKey(`match:meta:${entry.result.match_id}`, JSON.stringify(entry.meta), 3600);
         await handleMatchResult({ payload: encode('MatchResult', entry.result) }, repo, bus);
+        // Match selesai: metadata replay tiap pemain naik ke cloud
+        // (POST /v1/replay/upload; antre offline, settlement jalan terus).
+        try {
+          const sc = require('../utils/socialCloud');
+          const meta = entry.meta || {};
+          for (const pl of entry.result.players.slice(0, 64)) {
+            if (!pl.account_id) continue;
+            sc.uploadReplaySoon({ uid: pl.account_id }, {
+              match_id: entry.result.match_id,
+              game_mode: meta.game_mode, match_mode: meta.match_mode,
+              map_id: meta.map_id, win: !!pl.win,
+              rank: pl.rank, kills: pl.kills, deaths: pl.deaths,
+              damage: pl.damage, coins: pl.coins, xp: pl.xp,
+              battle_time: meta.duration_ms
+                ? Math.floor(Number(meta.duration_ms) / 1000) : undefined,
+              end_time: Math.floor(Date.now() / 1000),
+              source: 'settlement'
+            });
+          }
+        } catch (_) { /* cloud tidak boleh menggagalkan settlement */ }
+        try {
+          // Log pertempuran v2.36: damage = TOTAL per pemain dari
+          // settlement (bukan per-hit), result = menang/kalah akhir.
+          // Best-effort async; gagal log tidak menggagalkan settlement.
+          const meta = entry.meta || {};
+          for (const pl of entry.result.players.slice(0, 64)) {
+            logEvent('battle', 'damage', {
+              match_id: entry.result.match_id, uid: pl.account_id,
+              damage_total: pl.damage || 0, kills: pl.kills || 0,
+              deaths: pl.deaths || 0, win: !!pl.win
+            });
+          }
+          logEvent('battle', 'result', {
+            match_id: entry.result.match_id,
+            players: entry.result.players.slice(0, 64).map((pl) => ({
+              uid: pl.account_id, kills: pl.kills || 0,
+              deaths: pl.deaths || 0, damage_total: pl.damage || 0,
+              win: !!pl.win, coins: pl.coins || 0, xp: pl.xp || 0
+            })),
+            game_mode: meta.game_mode, match_mode: meta.match_mode,
+            map_id: meta.map_id, winner_team: meta.winner_team,
+            duration_ms: meta.duration_ms, end_type: meta.end_type
+          });
+        } catch (_) { /* log tidak boleh mengganggu settlement */ }
         await fs.unlink(file);
       }
     } catch (error) {

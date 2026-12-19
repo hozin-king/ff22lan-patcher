@@ -24,6 +24,7 @@ delete process.env.DATABASE_URL;
 delete process.env.DB_URL;
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ff22-dummy-chat-test-'));
 process.env.DB_FILE = path.join(tmpDir, 'test.db');
+process.env.FF22_DATA_DIR = tmpDir;
 
 const dummy = require('../src/handlers/_dummy');
 const dummyChat = require('../src/tcp/_dummyChat');
@@ -240,6 +241,46 @@ function decodeContent(typeName, bytes) {
   assert.strictEqual(whisperEcho.channel_type, 2);
   assert.strictEqual(whisperEcho.channel_id, 9);
   assert.strictEqual(whisperEcho.sender_id, 10000001);
+
+  // --- moderasi chat: sensor ***, block penerima, REPORT_CHAT ---
+  const moderation = require('../src/tcp/_chatModeration');
+  const modBytes = Buffer.from(textReq.encode(textReq.fromObject({
+    channel_id: 7, channel_type: 5,
+    content: 'dasar anjing cek contoh.com wa 081234567890'
+  })).finish());
+  await tcpRouter.dispatch({
+    protocol: 18, subcmd: 1, reqData: modBytes, account: sender,
+    entry: entryChatA, connKind: 'chat', logger, gateway
+  });
+  const modEcho = decodeContent('tcp.TextMsgReq',
+    decodeFrame(sockChat.frames[sockChat.frames.length - 1]).content);
+  assert.strictEqual(modEcho.content, 'dasar *** cek *** wa ***',
+    'chat dunia tersensor persis *** (kata kotor+link+no HP)');
+  entryB.worldChat = true;
+  entryB.worldChannelId = 7;
+  moderation.blockUser(10000002, 10000001);
+  const beforeBlockB = sockB.frames.length;
+  const cleanBytes = Buffer.from(textReq.encode(textReq.fromObject({
+    channel_id: 7, channel_type: 5, content: 'halo sesudah block'
+  })).finish());
+  await tcpRouter.dispatch({
+    protocol: 18, subcmd: 1, reqData: cleanBytes, account: sender,
+    entry: entryChatA, connKind: 'chat', logger, gateway
+  });
+  assert.strictEqual(sockB.frames.length, beforeBlockB,
+    'penerima yang memblokir pengirim tidak menerima chat dunia');
+  moderation.unblockUser(10000002, 10000001);
+  assert.ok(tcpRouter.routes.has('30:1'), 'route REPORT_CHAT 30:1 terdaftar');
+  const reportReq = lookup('tcp.ReportChatReq');
+  const reportBytes = Buffer.from(reportReq.encode(reportReq.fromObject({
+    target_account_id: 10000002, reason: 1, message: 'anjing'
+  })).finish());
+  const reportRes = await tcpRouter.dispatch({
+    protocol: 30, subcmd: 1, reqData: reportBytes, account: sender,
+    entry: entryChatA, connKind: 'chat', logger, gateway
+  });
+  assert.ok(reportRes && reportRes.resObj !== undefined, 'REPORT_CHAT dibalas');
+  assert.ok(moderation.stats().reports >= 1, 'report chat tercatat ringkas');
 
   gateway.sessions.clear();
   gateway.chatSessions.clear();

@@ -102,7 +102,7 @@ async function handler(reqObj, ctx) {
     const info = groups.toGroupInfo(group);
     groups.broadcast(group, null, EGroup.START_NTF, 'tcp.GroupStartNtf', {
       group_info: info,
-      avg_wait_time_sec: matchmaker.isTrainingMode(mode) ? 0 : 15
+      avg_wait_time_sec: matchmaker.isTrainingMode(mode) ? 0 : (matchmaker.isBRRankedLan(mode) ? matchmaker.BR_RANKED_AVG_WAIT_SEC : 15)
     });
   }
 
@@ -111,7 +111,7 @@ async function handler(reqObj, ctx) {
     game_mode: mode.game_mode,
     difficulty: mode.difficulty,
     match_mode: mode.match_mode,
-    avg_wait_time_sec: matchmaker.isTrainingMode(mode) ? 0 : 15
+    avg_wait_time_sec: matchmaker.isTrainingMode(mode) ? 0 : (matchmaker.isBRRankedLan(mode) ? matchmaker.BR_RANKED_AVG_WAIT_SEC : 15)
   };
 
   // Push START_NTF to non-caller teammates too (the caller receives the direct reply).

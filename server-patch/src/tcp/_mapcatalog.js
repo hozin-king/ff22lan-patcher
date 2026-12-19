@@ -57,6 +57,14 @@
  * match on them is experimental until tested on device: bot nav,
  * loot and safe-zone data for those scenes are not proven server-side.
  * They are therefore labelled support:'experimental', never 'proven'.
+ *
+ * v2.40 Bermuda Remastered tergerbang bukti: kandidat map5
+ * NeoParadise + map21 NeoParadise_MAX, pack download + picker
+ * client-side. Pilihan TUNGGAL 5/21 hanya dihormati (token/suss
+ * map_id, bucket ranked per map) bila ada di available_maps semua
+ * anggota; belum download -> fallback Bermuda tercatat. Itu BUKAN
+ * klaim playable/world Remastered: matchserver tetap Bermuda
+ * klasik. Tanpa kartu menu baru (advertisedBrMaps tetap Bermuda).
  */
 
 const BR_MAPS = Object.freeze([

@@ -157,19 +157,35 @@ function handleConnection(socket, kind = 'notify') {
   let queue = Promise.resolve();
 
   socket.on('data', (chunk) => {
+    // Heartbeat bypass antrean handler aplikasi: echo 0x02 langsung
+    // saat frame terparse, tidak menunggu handler DB/social selesai.
+    // Frame lain tetap antre urut seperti semula.
+    buf = Buffer.concat([buf, chunk]);
+    let parsed;
+    try {
+      parsed = parseClientFrames(buf);
+    } catch (err) {
+      logger.error(`[tcp] frame parse error from ${peer}: ${err.message}`);
+      socket.destroy();
+      return;
+    }
+    buf = parsed.rest;
+    const appFrames = [];
+    for (const f of parsed.frames) {
+      if (f.cmd === CMD.HEARTBEAT) {
+        const t0 = Date.now();
+        socket.write(INIT_ACK);
+        if (entry) entry.lastSeen = t0;
+        if (t0 - (socket._hbLogAt || 0) > 60000) {
+          socket._hbLogAt = t0;
+          logger.info(`[tcp] heartbeat uid=${entry ? entry.account.uid : '-'} kind=${kind} ack=0x02`);
+        }
+      } else appFrames.push(f);
+    }
+    if (!appFrames.length) return;
     queue = queue
       .then(async () => {
-        buf = Buffer.concat([buf, chunk]);
-        let parsed;
-        try {
-          parsed = parseClientFrames(buf);
-        } catch (err) {
-          logger.error(`[tcp] frame parse error from ${peer}: ${err.message}`);
-          socket.destroy();
-          return;
-        }
-        buf = parsed.rest;
-        for (const f of parsed.frames) {
+        for (const f of appFrames) {
           try {
             if (!entry && f.cmd !== CMD.AUTH && f.cmd !== CMD.HEARTBEAT) {
               if (preAuthFrames.length < 8) preAuthFrames.push(f);
@@ -219,6 +235,7 @@ function handleConnection(socket, kind = 'notify') {
         }
       })();
       markOffline(entry.account.uid); // clear cross-layer presence
+      try { require('../utils/socialCloud').onGatewayDisconnect(entry.account); } catch (_) {}
       logger.info(`[tcp] disconnected uid=${entry.account.uid} (${peer})`);
     } else {
       logger.info(`[tcp] disconnected ${entry ? 'uid=' + entry.account.uid + ' (stale) ' : '(unauth) '}${peer}`);
@@ -275,6 +292,11 @@ async function handleFrame(socket, f, entry, peer, kind = 'notify') {
     socket.write(INIT_ACK); // server init ack
     logger.info(`[tcp] authenticated${kind === 'chat' ? ' (chat)' : ''} uid=${account.uid} nickname="${account.nickname || ''}" region=${f.region} (${peer})`);
     if (kind === 'chat') scheduleChatAutoJoin(newEntry);
+    else {
+      // Lobby jarak jauh: presence + poll undangan/roster cloud
+      // (notify saja, bukan chat). Gagal cloud tidak mengganggu sesi.
+      try { require('../utils/socialCloud').onGatewayAuth(account); } catch (_) {}
+    }
     return newEntry;
   }
 
@@ -471,7 +493,10 @@ function startBusSubscriptions() {
     if (!sessions.has(target)) return; // another node owns this client (or it's offline)
     const content = Buffer.isBuffer(m.content) ? m.content : Buffer.from(m.content || []);
     notifyRaw(target, m.protocol, m.cmd, content);
-    logger.info(`[tcp] relay gw.push -> uid=${target} protocol=${m.protocol} cmd=${m.cmd} (${content.length}B)`);
+    // Format sama dengan log pushToCaller di penerbit (di sana ada
+    // type=...; relay tidak tahu nama tipe, content sudah ter-encode).
+    logger.info(`[tcp] relay gw.push protocol=${m.protocol} cmd=${m.cmd} ` +
+      `bytes=${content.length} -> uid=${target}`);
   });
 
   // session.revoke: the login/main tier (or a moderator action) asks us to kick a

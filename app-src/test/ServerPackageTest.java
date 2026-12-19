@@ -65,6 +65,7 @@ public final class ServerPackageTest {
         corruptCacheAndFullFailsClearMessage();
         unsafeDeltaPathRejected();
         corruptBaseCacheFallsBackToFull();
+        deltaDeleteAbsentInBaseOk();
         System.out.println("ServerPackageTest: ALL PASS");
     }
 
@@ -235,6 +236,31 @@ public final class ServerPackageTest {
                 "basis rusak -> full + delta = target");
         check(log.contains("cache lama ternyata rusak"),
                 "log jelas: " + log.lines);
+    }
+
+    /**
+     * Delta kumulatif menghapus berkas yang tidak ada di basis ini
+     * (berkas itu baru muncul di generasi delta lain yang delta yang
+     * sama layani, lalu di-revert). Harus berhasil, bukan gagal.
+     */
+    private static void deltaDeleteAbsentInBaseOk() throws Exception {
+        Fixture f = new Fixture("delta-hapus-tidak-ada");
+        f.installCache(f.baseZip);
+        TreeMap<String, String> changes = new TreeMap<String, String>();
+        changes.put("src/handlers/A.js", "isi-baru");
+        changes.put("src/handlers/D.js", "baru");
+        File delta = writeDeltaZip(new File(f.dir, "delta-hapus.zip"),
+                f.baseSha, f.targetSha, changes,
+                Arrays.asList("src/handlers/C.js", "src/handlers/E.js"));
+        f.cfg.deltaUrl = url(delta);
+        f.cfg.deltaSize = delta.length();
+        f.cfg.deltaSha256 = ServerPackage.sha256Hex(delta);
+        f.cfg.fullUrl = f.missingUrl();
+        File result = ServerPackage.ensureCached(f.cacheDir, f.cfg, new Log());
+        check(f.targetSha.equals(manifestSha(result)),
+                "hapus berkas tidak-ada di basis tetap mencapai target");
+        check(readEntry(result, "src/handlers/C.js") == null,
+                "berkas yang ada tetap terhapus");
     }
 
     /** Delta nyata ke salinan full nyata; full URL sengaja tidak ada. */

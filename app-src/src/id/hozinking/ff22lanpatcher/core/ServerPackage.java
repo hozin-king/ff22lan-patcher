@@ -107,20 +107,74 @@ public final class ServerPackage {
     /** Generasi cache sesudah delta-v7; delta kumulatif juga berlaku padanya. */
     public static final String ALT7_BASE_MANIFEST_SHA256 =
             "991153f2b04b16b6584102f5e22d716addc4172cf8231730321e729d7b925f8a";
+    /** Generasi cache sesudah delta-v8; delta kumulatif juga berlaku padanya. */
+    public static final String ALT8_BASE_MANIFEST_SHA256 =
+            "eae4d1a969ad36e41053cb1b2a6e68b625b4b299448cba3d16a9e7345ce9d53d";
+    /** Generasi cache sesudah delta-v9; delta kumulatif juga berlaku padanya. */
+    public static final String ALT9_BASE_MANIFEST_SHA256 =
+            "e7dddd675d268ff1df45f8b6b8d1d2b6022dbed3d6309284f666eddb8645a0ce";
+    /** Generasi cache sesudah delta-v10; delta kumulatif juga berlaku padanya. */
+    public static final String ALT10_BASE_MANIFEST_SHA256 =
+            "865806e8b88ccb32ef7fd11a37964d4a105f7fb61c8f4cce99c276ce7efb34de";
+    /** Generasi cache sesudah delta-v11; delta kumulatif juga berlaku padanya. */
+    public static final String ALT11_BASE_MANIFEST_SHA256 =
+            "d831e92d42976b4a3d8c937b82dfdf53171d05790a43c933030df74e13330f2d";
+    /** Generasi cache sesudah delta-v12; delta kumulatif juga berlaku padanya. */
+    public static final String ALT12_BASE_MANIFEST_SHA256 =
+            "ba432323c3d804ba06af3a312e32413a4290264087e27e4a82fe2d7790b0d12f";
+    /** Generasi cache sesudah delta-v13; delta kumulatif juga berlaku padanya. */
+    public static final String ALT13_BASE_MANIFEST_SHA256 =
+            "4f886719a645945d7203a0b1a1ec1cb50c2d0cf9d5ad574f0f36aa293aa6d35f";
+    /** Generasi cache sesudah delta-v15; delta kumulatif juga berlaku padanya. */
+    public static final String ALT14_BASE_MANIFEST_SHA256 =
+            "0db2be618d16f6bfc722ec62bf1a4b183493eb864a8463fd824a6003fdb7d270";
+    /** Generasi cache sesudah delta-v15; delta kumulatif juga berlaku padanya. */
+    public static final String ALT15_BASE_MANIFEST_SHA256 =
+            "660752f25dd59549c32a6b408ec0edd89162a858145f9db720705c9a186bae25";
+    /** Generasi cache sesudah delta-v16; delta kumulatif juga berlaku padanya. */
+    public static final String ALT16_BASE_MANIFEST_SHA256 =
+            "da77e99f376c3d2246aeaa6e69fd60b0102bb6a9bdca58353f41f62f5dd6c89b";
+    /** Generasi cache sesudah delta-v17; delta kumulatif juga berlaku padanya. */
+    public static final String ALT17_BASE_MANIFEST_SHA256 =
+            "fa2f2fe8a66637d49d947330c5a8db6ab092ec7c23ce88e89b6aa19c2f23639b";
+    /** Generasi cache sesudah delta-v18; delta kumulatif juga berlaku padanya. */
+    public static final String ALT18_BASE_MANIFEST_SHA256 =
+            "d4075fabd06f826c7723a067b0dfa71fdb1d0dfade98a558c77341b6ea8b5614";
+    /** Generasi cache sesudah delta-v20; delta kumulatif juga berlaku padanya. */
+    public static final String ALT19_BASE_MANIFEST_SHA256 =
+            "ab0efeecbefefb0fec7e915ebe2002151ff22caf79c8fa2e7dba847dfb4b0a69";
+    /** Generasi cache sesudah delta-v20; delta kumulatif juga berlaku padanya. */
+    public static final String ALT20_BASE_MANIFEST_SHA256 =
+            "f1d6fe520162351e39ef277894915a058aa8e72ae9f8632eaa7f99860f3373bc";
+    /** Generasi cache sesudah delta-v21; delta kumulatif juga berlaku padanya. */
+    public static final String ALT21_BASE_MANIFEST_SHA256 =
+            "c11482b70f4493dab2a577c8f942ce4aca38c2b8e18df5d531e4b504ed00c8db";
+    /** Generasi cache sesudah delta-v22; delta kumulatif juga berlaku padanya. */
+    public static final String ALT22_BASE_MANIFEST_SHA256 =
+            "bd0fa3b98fa4f22326196ac61d6b7a10716366cc15a6631ef4a5aaf5e7987174";
+    /** Generasi cache sesudah delta-v23; delta kumulatif juga berlaku padanya. */
+    public static final String ALT23_BASE_MANIFEST_SHA256 =
+            "d29a9922234ffe8c18bc76285de3d0429c6f48d48072fc60cf2257daa18b7183";
+    /** Generasi cache sesudah delta-v24; delta kumulatif juga berlaku padanya. */
+    public static final String ALT24_BASE_MANIFEST_SHA256 =
+            "7a062de95bd129b87950b0ff537f16a304490bffc6ac773db1d84918667a20ea";
+    /** Generasi cache sesudah delta-v25; delta kumulatif juga berlaku padanya. */
+    public static final String ALT25_BASE_MANIFEST_SHA256 =
+            "61f4abcc6e747c6bce03972b328490e224f32d455961ec2b0942f68062a3a749";
     /** Manifest hasil akhir yang harus dipakai patch. */
     public static final String TARGET_MANIFEST_SHA256 =
-            "eae4d1a969ad36e41053cb1b2a6e68b625b4b299448cba3d16a9e7345ce9d53d";
+            "61f4abcc6e747c6bce03972b328490e224f32d455961ec2b0942f68062a3a749";
 
-    // --- Paket delta kecil (tag delta-v8, kumulatif dari basis server-v3) ---
-    // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v8
-    // --also-base <target delta-v1..v7> (59 berkas berubah, 13 baru;
-    // terbitkan SEBELUM patcher).
+    // --- Paket delta kecil (tag delta-v20, kumulatif dari basis server-v3) --
+    // Diisi dari keluaran tools/build-server-delta.py --delta-tag delta-v20
+    // --also-base <target delta-v1..v18> (64 berkas berubah, 17 baru dari
+    // basis full; terbitkan delta-v20 SEBELUM patcher v2.45.0).
     public static final String DELTA_DOWNLOAD_URL =
             "https://github.com/hozin-king/ff22lan-patcher/releases/download/"
-                    + "delta-v8/ff22server-delta.zip";
-    public static final long DELTA_EXPECTED_SIZE = 396809L;
+                    + "delta-v26/ff22server-delta.zip";
+    public static final long DELTA_EXPECTED_SIZE = 504148L;
     public static final String DELTA_EXPECTED_SHA256 =
-            "e2b6d3ae4af79d3f91f53e3217a664ac757bd00ee4cd95f1624c51e805095bd9";
+            "4942ec484553f5d1e8420399ab87324d0d7b1c57ff63eb59a687c51184aa7b55";
     /**
      * True hanya bila server generasi basis tidak kompatibel dengan
      * patcher ini (mis. protokol berubah): delta gagal = Patch berhenti
@@ -170,7 +224,20 @@ public final class ServerPackage {
         c.altBaseManifestSha256 = new String[] {
                 ALT_BASE_MANIFEST_SHA256, ALT2_BASE_MANIFEST_SHA256, ALT3_BASE_MANIFEST_SHA256,
                 ALT4_BASE_MANIFEST_SHA256, ALT5_BASE_MANIFEST_SHA256,
-                ALT6_BASE_MANIFEST_SHA256, ALT7_BASE_MANIFEST_SHA256 };
+                ALT6_BASE_MANIFEST_SHA256, ALT7_BASE_MANIFEST_SHA256, ALT8_BASE_MANIFEST_SHA256,
+                ALT9_BASE_MANIFEST_SHA256, ALT10_BASE_MANIFEST_SHA256,
+                ALT11_BASE_MANIFEST_SHA256,
+                ALT12_BASE_MANIFEST_SHA256,
+                ALT13_BASE_MANIFEST_SHA256,
+                ALT14_BASE_MANIFEST_SHA256,
+                ALT15_BASE_MANIFEST_SHA256,
+                ALT16_BASE_MANIFEST_SHA256,
+                ALT17_BASE_MANIFEST_SHA256,
+                ALT18_BASE_MANIFEST_SHA256, ALT19_BASE_MANIFEST_SHA256,
+                ALT20_BASE_MANIFEST_SHA256, ALT21_BASE_MANIFEST_SHA256,
+                ALT22_BASE_MANIFEST_SHA256, ALT23_BASE_MANIFEST_SHA256,
+                ALT24_BASE_MANIFEST_SHA256,
+                ALT25_BASE_MANIFEST_SHA256 };
         c.targetManifestSha256 = TARGET_MANIFEST_SHA256;
         c.deltaUrl = DELTA_DOWNLOAD_URL;
         c.deltaSize = DELTA_EXPECTED_SIZE;
@@ -352,10 +419,12 @@ public final class ServerPackage {
         TreeMap<String, ManifestEntry> target =
                 new TreeMap<String, ManifestEntry>(baseInfo.entries);
         for (String path : delta.deletes) {
-            if (target.remove(path) == null) {
-                throw new IOException("delta menghapus berkas yang tidak ada: "
-                        + path);
-            }
+            // Berkas bisa tidak ada di generasi basis ini tetapi ada di
+            // generasi lain yang delta kumulatif yang sama layani (mis.
+            // berkas overlay baru di delta lama yang kini di-revert).
+            // Menghapus yang tidak ada = tidak ada yang berubah; aman
+            // karena manifest hasil tetap diverifikasi == target di bawah.
+            target.remove(path);
         }
         target.putAll(delta.changes);
         byte[] targetManifest = buildManifest(target);

@@ -102,7 +102,7 @@ function redact(value, depth = 0, seen = new WeakSet()) {
 }
 
 function safeJson(value, max) {
-  const cap = max || Number(process.env.FF22_FULL_LOG_MAX_FIELD_CHARS) || 32768;
+  const cap = max || Number(process.env.FF22_FULL_LOG_MAX_FIELD_CHARS) || 4096;
   let out;
   try {
     out = JSON.stringify(redact(value));

@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="id.hozinking.ff22lanpatcher"
-    android:versionCode="22"
-    android:versionName="2.21.0">
+    android:versionCode="57"
+    android:versionName="2.56.0">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Kembalikan total ke awal: dialog copot game terpatch dan
+         memasang lagi APK asli lewat pemasang sistem. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Deteksi game terpatch masih terpasang atau sudah dicopot. -->
+    <queries>
+        <package android:name="com.smokeydev.ff22lan" />
+    </queries>
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -20,7 +29,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

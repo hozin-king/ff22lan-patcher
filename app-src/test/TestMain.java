@@ -11,7 +11,7 @@ import java.util.List;
 import id.hozinking.ff22lanpatcher.core.PatcherCore;
 
 /**
- * Uji desktop: java TestMain <apkSumber> <apkHasil> <dirAssetsPatch> [kesulitan]
+ * Uji desktop: java TestMain <apkSumber> <apkHasil> <dirAssetsPatch> [kesulitan|minimal|minimal-gm]
  * dirAssetsPatch berisi classes3.dex, keystore.p12, ff22patch/*
  */
 public class TestMain {
@@ -22,7 +22,13 @@ public class TestMain {
 
         PatcherCore.PatchOptions options = new PatcherCore.PatchOptions();
         if (args.length > 3) {
-            options.trainingDifficulty = args[3];
+            if ("minimal-gm".equals(args[3])) {
+                options.minimalGm = true;
+            } else if ("minimal".equals(args[3])) {
+                options.minimal = true;
+            } else {
+                options.trainingDifficulty = args[3];
+            }
         }
         PatcherCore.Result result = PatcherCore.patch(
                 new PatcherCore.InputSupplier() {
@@ -66,6 +72,30 @@ public class TestMain {
                                 new File(new File(assetsDir, "ff22patch"), relativeName));
                     }
 
+                    public InputStream openMinimalClasses3Dex() throws IOException {
+                        return new FileInputStream(new File(assetsDir, "classes3-minimal.dex"));
+                    }
+
+                    public InputStream openMinimalGmClasses3Dex() throws IOException {
+                        return new FileInputStream(new File(assetsDir, "classes3-minimal-gm.dex"));
+                    }
+
+                    public List<String> listMinimalGmOverlay() throws IOException {
+                        List<String> out = new ArrayList<String>();
+                        collect(new File(assetsDir, "ff22patch-minimal-gm"), "", out);
+                        Collections.sort(out);
+                        return out;
+                    }
+
+                    public InputStream openMinimalGmOverlay(String relativeName)
+                            throws IOException {
+                        return new FileInputStream(new File(
+                                new File(assetsDir, "ff22patch-minimal-gm"),
+                                relativeName));
+                    }
+
+
+
                     public InputStream openKeystore() throws IOException {
                         return new FileInputStream(new File(assetsDir, "keystore.p12"));
                     }
@@ -89,6 +119,7 @@ public class TestMain {
                 + " matchPatches=" + result.matchServerPatchesApplied
                 + " matchAlready=" + result.matchServerPatchesAlreadyApplied
                 + " difficulty=" + result.trainingDifficulty
+                + " minimal=" + result.minimal
                 + " outputBytes=" + result.outputBytes);
     }
 }
