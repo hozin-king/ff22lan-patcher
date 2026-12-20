@@ -12,6 +12,8 @@ on:
       - "classes3-patched.dex"
       - "classes3-minimal.dex"
       - "classes3-minimal-gm.dex"
+      - "classes3-mabar.dex"
+      - "dex-minimal-gm-src/**"
       - ".github/workflows/build-patcher.yml"
   workflow_dispatch:
 
@@ -54,8 +56,6 @@ jobs:
               "build-tools;34.0.0" "platforms;android-34" >/dev/null
           fi
 
-      - name: Tes modul
-        run: bash app-src/test/run-module-tests.sh
 
       - name: Baca versi dari manifest
         id: ver
@@ -67,16 +67,26 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "apk=Universal Patcher v$NAME.apk" >> "$GITHUB_OUTPUT"
 
-      # Keystore dari Secret bila diisi; bila kosong memakai keystore
-      # tertanam di repo PRIVATE ini (kunci yang sama agar bisa upgrade).
-      - name: Siapkan keystore tanda tangan
+      # Keystore WAJIB dari Secret di repo publik (berkasnya tidak ikut
+      # repo). build.sh menanamnya ke aset patch/keystore.p12 dan
+      # memakainya untuk apksigner. Tanpa Secret build berhenti di sini
+      # dengan pesan jelas, bukan gagal samar di tengah.
+      - name: Siapkan keystore tanda tangan dari Secret
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keystore.p12"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keystore.p12"
             echo "KEYSTORE_PATH=$RUNNER_TEMP/keystore.p12" >> "$GITHUB_ENV"
+          elif [ -f app-src/assets/patch/keystore.p12 ]; then
+            echo "Secret kosong; memakai keystore tertanam (repo private)."
+          else
+            echo "::error::Secret KEYSTORE_B64 kosong dan keystore.p12 tidak ada di repo. Isi Settings > Secrets and variables > Actions > KEYSTORE_B64 dengan base64 keystore.p12."
+            exit 1
           fi
+
+      - name: Tes modul
+        run: bash app-src/test/run-module-tests.sh
 
       - name: Build APK release bertanda tangan
         env:
@@ -103,3 +113,11 @@ jobs:
               --title "Universal Patcher v${{ steps.ver.outputs.name }}" \
               --notes "$NOTES"
           fi
+          APK_ENC=$(printf '%s' "$APK" | sed 's/ /%20/g')
+          URL="https://github.com/${{ github.repository }}/releases/download/$TAG/$APK_ENC"
+          echo "APK_URL=$URL"
+          {
+            echo "## Universal Patcher v${{ steps.ver.outputs.name }}"
+            echo ""
+            echo "$URL"
+          } >> "$GITHUB_STEP_SUMMARY"

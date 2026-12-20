@@ -5,7 +5,8 @@
  *   -> CSGetAgoraTokenRes { token } (descriptor 1.70; dulu stub
  * Empty->Empty sehingga klien tidak pernah menerima token voice).
  * Token diterbitkan utils/socialCloud.issueVoiceToken: token
- * Agora operator (FF22_AGORA_TOKEN) bila diisi, selain itu token
+ * YouMe operator (FF22_AGORA_TOKEN, nama env lama) bila diisi,
+ * selain itu token
  * relay suara LAN scope tim (open mic + speaker default aktif,
  * mute tetap bisa). Isi suara tidak dicatat.
  */

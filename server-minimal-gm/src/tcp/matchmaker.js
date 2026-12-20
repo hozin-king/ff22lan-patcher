@@ -44,6 +44,8 @@
  */
 
 const crypto = require('crypto');
+const http = require('http');
+const https = require('https');
 const os = require('os');
 const logger = require('../logger');
 const config = require('../../config/default');
@@ -77,6 +79,50 @@ const BR_RANKED_SOLO_WAIT_MS = Number(process.env.FF22_BR_RANKED_SOLO_WAIT_MS ||
 const BR_RANKED_AVG_WAIT_SEC = Math.ceil(BR_RANKED_MAX_WAIT_MS / 1000);
 const BR_RANKED_MAX_HUMANS = 14; // di bawah nomor team bot pertama (15)
 const BR_TOTAL_ENTITIES = 42;    // target total bawaan matchserver (MATCH_BOT=1)
+
+// Jalur internet Garena (audit 20 Des 2026): yang benar-benar memakai
+// server asli Garena saat online adalah unduhan resource (cdn_url di
+// version.js asli -> dl.cdn.freefiremobile.com) dan social Cloudflare.
+// Match Training/BR TIDAK bisa masuk server Garena: akun lokal +
+// klien 1.70 ditolak endpoint klien regional (clientbp.ggblueshark.com
+// dsb. butuh auth/proto versi resmi), jadi match tetap matchserver
+// bawaan FF22LAN di host lokal/LAN (MATCH_PUBLIC_HOST=127.0.0.1).
+// Probe CDN di bawah hanya bukti online/offline untuk log handoff,
+// tidak pernah memblokir antrean dan tidak mengubah alamat match.
+const GARENA_CDN_URL = process.env.FF22_GARENA_CDN_URL
+  || 'https://dl.cdn.freefiremobile.com/live/ABHotUpdates/';
+let garenaProbe = { at: 0, ok: null, pending: null };
+function probeGarenaCdn(url) {
+  const target = url || GARENA_CDN_URL;
+  const now = Date.now();
+  if (!url && garenaProbe.ok !== null && now - garenaProbe.at < 30000) {
+    return Promise.resolve(garenaProbe.ok);
+  }
+  if (!url && garenaProbe.pending) return garenaProbe.pending;
+  const pending = new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      if (!url) garenaProbe = { at: Date.now(), ok, pending: null };
+      resolve(ok);
+    };
+    try {
+      const lib = target.startsWith('http://') ? http : https;
+      const req = lib.request(target, { method: 'HEAD', timeout: 2500 }, (res) => {
+        res.resume();
+        finish(true); // server asli menjawab (status apa pun = online)
+      });
+      req.on('timeout', () => { req.destroy(); finish(false); });
+      req.on('error', () => finish(false));
+      req.end();
+    } catch (e) {
+      finish(false);
+    }
+  });
+  if (!url) garenaProbe.pending = pending;
+  return pending;
+}
 
 const BERMUDA_MAP = 1;
 const REMASTERED_MAPS = Object.freeze([5, 21]); // NeoParadise, NeoParadise_MAX
@@ -622,6 +668,12 @@ async function formMatch(rawEntries) {
       content
     });
     logger.info(`[mm] handoff match=${matchId} uid=${e.accountId} addr=${entryAddr} ping=udp${port}`);
+    // Bukti jalur Garena tanpa memblokir: online -> resource dari CDN
+    // asli, match tetap host lokal/LAN; offline -> semua lokal.
+    probeGarenaCdn().then((online) => {
+      logger.info(`[mm] garena-cdn=${online ? 'online' : 'offline'} `
+        + `match=host-lokal addr=${entryAddr} mode=${mode.game_mode}/${Number(mode.match_mode) || 1}`);
+    }).catch(() => {});
     if (rankedLan) {
       logger.info(`[mm] br-ranked-lan handoff match=${matchId} uid=${e.accountId} `
         + `team=${team} humans=${entries.length} `
@@ -657,5 +709,7 @@ module.exports = {
   sanitizeMapIds,
   resolveBermudaChoice,
   canonicalBRMode,
+  probeGarenaCdn,
+  GARENA_CDN_URL,
   REMASTERED_MAPS
 };

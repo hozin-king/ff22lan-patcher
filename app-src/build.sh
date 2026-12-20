@@ -11,6 +11,29 @@ ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/jdk17}"
 export PATH="$JAVA_HOME/bin:$PATH"
 
+# Keystore: di repo publik berkas ini TIDAK ikut; workflow menyuplai
+# dari Secret KEYSTORE_B64 lewat KEYSTORE_PATH. Keystore yang sama juga
+# harus tertanam sebagai aset patch/keystore.p12 (dipakai patcher saat
+# runtime menandatangani hasil patch), jadi salin masuk sebelum aapt2.
+KEY_ALIAS="${KEY_ALIAS:-ff22patch}"
+KEYSTORE_PASS="${KEYSTORE_PASS:-ff22lan-patch}"
+KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
+if [ -n "${KEYSTORE_PATH:-}" ]; then
+    if [ ! -f "$KEYSTORE_PATH" ]; then
+        echo "ERROR: KEYSTORE_PATH=$KEYSTORE_PATH tidak ditemukan." >&2
+        exit 1
+    fi
+    mkdir -p "$APP_SRC/assets/patch"
+    cp "$KEYSTORE_PATH" "$APP_SRC/assets/patch/keystore.p12"
+    echo "keystore <- Secret (KEYSTORE_PATH), ditanam ke aset patch"
+fi
+if [ ! -f "$APP_SRC/assets/patch/keystore.p12" ]; then
+    echo "ERROR: keystore.p12 tidak ada. Di repo publik isi Secret" >&2
+    echo "KEYSTORE_B64 (base64 keystore.p12) di Settings > Secrets >" >&2
+    echo "Actions; workflow meneruskannya sebagai KEYSTORE_PATH." >&2
+    exit 1
+fi
+
 BUILD="$APP_SRC/build"
 OUT_APK="${1:-$ROOT/ff22lan-patcher.apk}"
 rm -rf "$BUILD"
@@ -111,12 +134,12 @@ PY
 echo "== zipalign =="
 "$BT/zipalign" -f -p 4 "$BUILD/patcher-unsigned.apk" "$BUILD/patcher-aligned.apk"
 
-echo "== apksigner (keystore tertanam yang sama) =="
+echo "== apksigner (keystore Secret/tertanam yang sama) =="
 "$BT/apksigner" sign \
     --ks "$APP_SRC/assets/patch/keystore.p12" \
-    --ks-key-alias ff22patch \
-    --ks-pass pass:ff22lan-patch \
-    --key-pass pass:ff22lan-patch \
+    --ks-key-alias "$KEY_ALIAS" \
+    --ks-pass "pass:$KEYSTORE_PASS" \
+    --key-pass "pass:$KEY_PASS" \
     --v1-signing-enabled false \
     --v2-signing-enabled true \
     --out "$OUT_APK" \

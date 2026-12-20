@@ -95,7 +95,8 @@ public final class PatcherCore {
             "8b7bd60e6ba8ad981b8a16f4f06c365756d20f42361e49de8f15c18d2d85c108",
             "ccc62b449cb66a91b6f6c9b3f938a410c2401d006e4b49eba075066dbc9339bd",
             "6c4f9b95e256ded42f428b6d0a7d2a87f822d9df084fba000c86d8465692a382",
-            "c8013c40b8c0c6e5ff4233ef7de66ef26bf8383df28486fe5478cc937ef01777"));
+            "c8013c40b8c0c6e5ff4233ef7de66ef26bf8383df28486fe5478cc937ef01777",
+            "9435864b151d02df721c68b7453609c46da2d9046d49cdb1a6edb316ac7989eb"));
     private static final Set<String> DEX_LOGIN_MABAR = new HashSet<String>(
             Arrays.asList(
             // v2.43 gabungan + v2.42 lama (login+mabar satu tombol)
@@ -113,7 +114,8 @@ public final class PatcherCore {
             "76d76404586efbfe69c695cfa5d16e431ddf20dcc5012cf54d9edc8267ac883e",
             "e85dbfe9cb1bdf796d2d99fef1334890739c587b1b703d5c7aad76556cc26f55",
             "d9faa57cb0b182ae351d53e69cca2347867507a08b32b2987ab08615bcb4ed47",
-            "a3263cac73301987cb52293f57b8130c3225f6eed7681e47092df8d057b0958b"));
+            "a3263cac73301987cb52293f57b8130c3225f6eed7681e47092df8d057b0958b",
+            "b539cedbebdb5bc68cedda91b64fd0f4f915dbb7c651d18df2892429a0136a3a"));
     /** Nama APK hasil yang selalu tetap (ditulis atomik oleh pemanggil). */
     public static final String OUTPUT_APK_NAME = AtomicOutputCommitter.OUTPUT_NAME;
     /** Folder hasil default: subfolder Download, bukan root Download. */
@@ -1301,6 +1303,8 @@ public final class PatcherCore {
                 if (Arrays.equals(captured[i], patch.patched)) {
                     already++;
                 } else if (Arrays.equals(captured[i], patch.original)
+                        || (patch.legacy != null
+                            && Arrays.equals(captured[i], patch.legacy))
                         || isLegacyPhdr(patch, captured[i])) {
                     toApply++;
                 } else {
@@ -1420,6 +1424,8 @@ public final class PatcherCore {
                 if (Arrays.equals(current, patch.patched)) {
                     already++;
                 } else if (Arrays.equals(current, patch.original)
+                        || (patch.legacy != null
+                            && Arrays.equals(current, patch.legacy))
                         || isLegacyPhdr(patch, current)) {
                     raf.seek(patch.fileOffset);
                     raf.write(patch.patched);

@@ -1104,19 +1104,23 @@ function rankedNetLog(uid) {
 // Protokol terbukti dari descriptor 1.70: CSGetAgoraTokenReq
 // { channel_name } -> CSGetAgoraTokenRes { token }; login sudah
 // mengiklankan voice_server=1/voice_type=1/mic_muted_seconds=0 dan
-// room rule enable_voice_chat=true. Suara klien aslinya jalur
-// Agora SDK: token Agora yang sah butuh App ID+Certificate milik
-// operator — bila FF22_AGORA_TOKEN diisi operator, token itu yang
+// room rule enable_voice_chat=true. AUDIT APK 20 Des 2026: SDK
+// suara klien BUKAN Agora — tidak ada libagora*.so / string agora
+// di dex+il2cpp+lib; yang ada libyoume_voice_engine.so (YouMe,
+// com.youme.voiceengine, youme_setToken/joinChannel, server
+// api.youme.im + MCU redirect). Nama endpoint GetAgoraToken nama
+// lama protokol. Token sah = token YouMe appkey operator — bila
+// FF22_AGORA_TOKEN diisi operator, token itu yang
 // dikembalikan apa adanya. Tanpa itu server menerbitkan token
 // relay LAN bertanda tangan HMAC (scope tim dari grup lobby) dan
 // menjalankan relay UDP host: frame suara diteruskan hanya ke
 // rekan satu tim/scope, tidak ke musuh/luar tim. Open mic +
 // speaker AKTIF default; mute mic/speaker tetap bisa
 // (setMicMuted/setSpeakerMuted, relay membuang frame mic mute).
-// Batas jujur: klien 1.70 tidak terbukti berbicara protokol relay
-// ini (jalur suaranya Agora SDK), jadi relay terbukti di tingkat
-// server/frame; suara di perangkat hanya terbukti bila token
-// Agora operator dipakai atau klien mengirim frame relay ini.
+// Batas jujur: token relay ffv1 BUKAN token YouMe; libyoume akan
+// menolaknya (log SDK "Login to MCU server Failed. token error").
+// Relay terbukti di tingkat server/frame saja; suara pertempuran
+// internet hanya jalan bila token YouMe sah diterbitkan operator.
 
 const voiceStateByUid = new Map(); // uid -> { mic, speaker }
 const voicePeers = new Map(); // uid -> { address, port, team:Set, channel, lastSeen }

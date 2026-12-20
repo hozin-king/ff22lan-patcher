@@ -27,7 +27,7 @@ import java.util.Arrays;
  */
 final class GmOverlay {
     private static final String TAG = "FF22Gm";
-    private static final String OVERLAY_VERSION = "2.56.0";
+    private static final String OVERLAY_VERSION = "2.57.0";
     private static final String MARKER_NAME =
             ".ff22minimal-gm-overlay.txt";
     private static final String RELEASE_DIR =

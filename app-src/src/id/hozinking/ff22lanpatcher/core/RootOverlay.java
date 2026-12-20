@@ -26,7 +26,7 @@ import java.util.List;
  */
 public final class RootOverlay {
 
-    public static final String VERSION = "2.56.0";
+    public static final String VERSION = "2.57.0";
     public static final String GAME_PACKAGE = "com.smokeydev.ff22lan";
     public static final String RELEASE_REL =
             "ff22server/releases/9f746cbe49310f0ed23f6841";

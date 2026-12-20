@@ -94,7 +94,7 @@ public class RootOverlayTest {
         check(manifest.contains("|present|"), "manifest catat present");
         String marker = Files.readString(
                 release.resolve(RootOverlay.MARKER_NAME));
-        check(marker.startsWith("version=2.56.0-root"),
+        check(marker.startsWith("version=2.57.0-root"),
                 "penanda versi root");
         check(Files.readString(gameFiles.resolve("lan-profile.json"))
                 .equals("PROFIL-SENTINEL"), "profil utuh sesudah apply");
@@ -131,7 +131,7 @@ public class RootOverlayTest {
                 hashes, sizes)));
         check(out.contains("ROOT_OK"), "apply kedua ROOT_OK");
         check(Files.readString(release.resolve(RootOverlay.MARKER_NAME))
-                .startsWith("version=2.56.0-root"), "penanda baru terpasang");
+                .startsWith("version=2.57.0-root"), "penanda baru terpasang");
         out = runSh(relaxRoot(
                 RootOverlay.buildRollbackScript(gameFiles.toString())));
         check(out.contains("ROOT_OK"), "rollback kedua ROOT_OK");

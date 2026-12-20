@@ -1,0 +1,7 @@
+src/com/youme/voiceengine/api.java
+src/id/hozinking/youmevoice/Region.java
+src/id/hozinking/youmevoice/NativeBridge.java
+src/id/hozinking/youmevoice/YoumeNativeBridge.java
+src/id/hozinking/youmevoice/VoiceClient.java
+src/id/hozinking/youmevoice/AccountInfo.java
+src/id/hozinking/youmevoice/AccountDirectory.java

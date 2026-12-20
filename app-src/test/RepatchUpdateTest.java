@@ -36,16 +36,27 @@ public class RepatchUpdateTest {
 
     public static void main(String[] args) throws Exception {
         File root = findRoot();
-        byte[] manifest = readZipEntry(new File(root, "mini.apk"),
-                "AndroidManifest.xml");
+        // mini.apk hanya ada di pohon lokal Kas, tidak ikut repo publik;
+        // fixture manifest biner yang sama ikut repo untuk CI.
+        File miniApk = new File(root, "mini.apk");
+        byte[] manifest = miniApk.isFile()
+                ? readZipEntry(miniApk, "AndroidManifest.xml")
+                : Files.readAllBytes(new File(root,
+                        "app-src/test/fixtures/AndroidManifest.xml").toPath());
         byte[] oldMabar = Files.readAllBytes(
                 new File(root, "classes3-mabar.dex").toPath());
         byte[] oldCombined = Files.readAllBytes(
                 new File(root, "classes3-minimal-gm.dex").toPath());
         byte[] oldLogin = Files.readAllBytes(
                 new File(root, "classes3-minimal.dex").toPath());
-        byte[] keystore = Files.readAllBytes(new File(root,
-                "app-src/assets/patch/keystore.p12").toPath());
+        // Keystore dari Secret (KEYSTORE_PATH) di CI publik; lokal dari
+        // aset tertanam; run-module-tests.sh membuat keystore uji
+        // sementara bila keduanya tidak ada.
+        String ksEnv = System.getenv("KEYSTORE_PATH");
+        File ksFile = (ksEnv != null && new File(ksEnv).isFile())
+                ? new File(ksEnv)
+                : new File(root, "app-src/assets/patch/keystore.p12");
+        byte[] keystore = Files.readAllBytes(ksFile.toPath());
         byte[] matchServer = patchedMatchServer();
 
         runCase(root, manifest, matchServer, keystore, oldMabar, true,
@@ -321,7 +332,7 @@ public class RepatchUpdateTest {
                 .getAbsoluteFile();
         while (dir != null) {
             if (new File(dir, "classes3-mabar.dex").isFile()
-                    && new File(dir, "app-src/assets/patch/keystore.p12")
+                    && new File(dir, "app-src/AndroidManifest.xml")
                             .isFile()) {
                 return dir;
             }
